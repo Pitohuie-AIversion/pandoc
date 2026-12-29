@@ -319,20 +319,12 @@ variables.
     unless it has been configured by the package maintainer to
     rely on a system-wide installation.
 
-    Note that the result of `require 'lpeg'` is not necessarily
-    equal to this value; the `require` mechanism prefers the
-    system's lpeg library over the built-in version.
-
 `re`
 :   Contains the LPeg.re module, which is built on top of LPeg
     and offers an implementation of a [regex engine].  Pandoc
     uses a built-in version of the library, unless it has been
     configured by the package maintainer to rely on a system-wide
     installation.
-
-    Note that the result of `require 're` is not necessarily
-    equal to this value; the `require` mechanism prefers the
-    system's lpeg library over the built-in version.
 
 [LPeg homepage]: http://www.inf.puc-rio.br/~roberto/lpeg/
 [regex engine]: http://www.inf.puc-rio.br/~roberto/lpeg/re.html
@@ -385,7 +377,7 @@ default modules.
 
 The following snippet is an example of code that might be useful
 when added to `init.lua`. The snippet adds all Unicode-aware
-functions defined in the [`text` module](#module-text) to the
+functions defined in the [`text` module](#module-pandoc.text) to the
 default `string` module, prefixed with the string `uc_`.
 
 ``` lua
@@ -474,8 +466,8 @@ String library is not Unicode aware
     of the bytes `\240`, `\159`, `\154`, and `\178`, but
     **won't** match the "snowman" Unicode character.
 
-    Use the [pandoc.text](#module-text) module for Unicode-aware
-    transformation, and consider using using the lpeg or re
+    Use the [pandoc.text](#module-pandoc.text) module for Unicode-aware
+    transformation, and consider using the lpeg or re
     library for pattern matching.
 
 # Examples
@@ -1099,7 +1091,7 @@ Meta information on a document; string-indexed collection of
 [MetaValues].
 
 Values of this type can be created with the
-[`pandoc.Meta`](#pandoc.meta) constructor. Meta values are equal
+[`pandoc.Meta`](#pandoc.Meta) constructor. Meta values are equal
 in Lua if and only if they are equal in Haskell.
 
 ## MetaValue {#type-metavalue}
@@ -1117,12 +1109,12 @@ Haskell type constructors:
 - string-indexed table → MetaMap
 
 The corresponding constructors
-[`pandoc.MetaBool`](#pandoc.metabool),
-[`pandoc.MetaString`](#pandoc.metastring),
-[`pandoc.MetaInlines`](#pandoc.metainlines),
-[`pandoc.MetaBlocks`](#pandoc.metablocks),
-[`pandoc.MetaList`](#pandoc.metalist), and
-[`pandoc.MetaMap`](#pandoc.metamap)
+[`pandoc.MetaBool`](#pandoc.MetaBool),
+[`pandoc.MetaString`](#pandoc.MetaString),
+[`pandoc.MetaInlines`](#pandoc.MetaInlines),
+[`pandoc.MetaBlocks`](#pandoc.MetaBlocks),
+[`pandoc.MetaList`](#pandoc.MetaList), and
+[`pandoc.MetaMap`](#pandoc.MetaMap)
 can be used to ensure that a value is treated in the intended
 way. E.g., an empty table is normally treated as a `MetaMap`, but
 can be made into an empty `MetaList` by calling
@@ -1536,7 +1528,7 @@ Result:
 Usage:
 
     -- returns `pandoc.Blocks{pandoc.Para('Salve!')}`
-    return pandoc.Blocks{pandoc.Plain('Salve!)}:walk {
+    return pandoc.Blocks{pandoc.Plain('Salve!')}:walk {
       Plain = function (p) return pandoc.Para(p.content) end,
     }
 
@@ -1797,7 +1789,7 @@ Fields:
 Small caps text
 
 Values of this type can be created with the
-[`pandoc.SmallCaps`](#pandoc.Smallcaps) constructor.
+[`pandoc.SmallCaps`](#pandoc.SmallCaps) constructor.
 
 Fields:
 
@@ -1812,7 +1804,7 @@ Fields:
 Soft line break
 
 Values of this type can be created with the
-[`pandoc.SoftBreak`](#pandoc.Softbreak) constructor.
+[`pandoc.SoftBreak`](#pandoc.SoftBreak) constructor.
 
 Fields:
 
@@ -2091,7 +2083,7 @@ Fields:
 Single citation entry
 
 Values of this type can be created with the
-[`pandoc.Citation`](#pandoc.citation) constructor.
+[`pandoc.Citation`](#pandoc.Citation) constructor.
 
 Citation values are equal in Lua if and only if they are equal in
 Haskell.
@@ -2487,7 +2479,7 @@ pandoc 2.10) Table type. Bi-directional conversion from and to
 and
 [`pandoc.utils.from_simple_table`](#pandoc.utils.from_simple_table)
 function, respectively. Instances of this type can also be created
-directly with the [`pandoc.SimpleTable`](#pandoc.simpletable)
+directly with the [`pandoc.SimpleTable`](#pandoc.SimpleTable)
 constructor.
 
 Fields:
@@ -2675,10 +2667,10 @@ can be used as the `format` value in `pandoc.write`. (table)
 Parameters:
 
 `blocks`
-:   document contents ([Blocks])
+: document contents ([Blocks])
 
 `meta`
-:   document metadata ([Meta])
+: document metadata ([Meta])
 
 Returns:
 
@@ -2691,7 +2683,7 @@ Returns:
 Parameters:
 
 `meta`
-:   table containing meta information (table)
+: table containing meta information (table)
 
 Returns:
 
@@ -2708,7 +2700,7 @@ all non-list keys.
 Parameters:
 
 `content`
-:   block content ([Blocks])
+: block content ([Blocks])
 
 Returns:
 
@@ -2721,7 +2713,7 @@ Returns:
 Parameters:
 
 `bool`
-:   true or false (boolean)
+: true or false (boolean)
 
 Returns:
 
@@ -2738,7 +2730,7 @@ all non-list keys.
 Parameters:
 
 `inlines`
-:   inline elements ([Inlines])
+: inline elements ([Inlines])
 
 Returns:
 
@@ -2755,7 +2747,7 @@ keys.
 Parameters:
 
 `values`
-:   value, or list of values ([MetaValue]\|{[MetaValue],\...})
+: value, or list of values ([MetaValue]\|{[MetaValue],\...})
 
 Returns:
 
@@ -2772,7 +2764,7 @@ discards all other keys.
 Parameters:
 
 `key_value_map`
-:   a string-indexed map of meta values (table)
+: a string-indexed map of meta values (table)
 
 Returns:
 
@@ -2789,7 +2781,7 @@ completeness.
 Parameters:
 
 `s`
-:   string value (string)
+: string value (string)
 
 Returns:
 
@@ -2804,7 +2796,7 @@ Creates a block quote element
 Parameters:
 
 `content`
-:   block content ([Blocks])
+: block content ([Blocks])
 
 Returns:
 
@@ -2819,7 +2811,7 @@ Creates a bullet list.
 Parameters:
 
 `items`
-:   list items ({[Blocks],\...})
+: list items ({[Blocks],\...})
 
 Returns:
 
@@ -2834,10 +2826,10 @@ Creates a code block element.
 Parameters:
 
 `text`
-:   code string (string)
+: code string (string)
 
 `attr`
-:   element attributes ([Attr])
+: element attributes ([Attr])
 
 Returns:
 
@@ -2852,8 +2844,8 @@ Creates a definition list, containing terms and their explanation.
 Parameters:
 
 `content`
-:   definition items ([{{Inlines,
-    {Blocks,\...}},\...}]{unknown-type="{{Inlines, {Blocks,...}},...}"})
+: definition items ([{{Inlines,
+  {Blocks,\...}},\...}]{unknown-type="{{Inlines, {Blocks,...}},...}"})
 
 Returns:
 
@@ -2868,10 +2860,10 @@ Creates a div element
 Parameters:
 
 `content`
-:   block content ([Blocks])
+: block content ([Blocks])
 
 `attr`
-:   element attributes ([Attr])
+: element attributes ([Attr])
 
 Returns:
 
@@ -2886,13 +2878,13 @@ Creates a [Figure] element.
 Parameters:
 
 `content`
-:   figure block content ([Blocks])
+: figure block content ([Blocks])
 
 `caption`
-:   figure caption ([Caption])
+: figure caption ([Caption])
 
 `attr`
-:   element attributes ([Attr])
+: element attributes ([Attr])
 
 Returns:
 
@@ -2907,13 +2899,13 @@ Creates a header element.
 Parameters:
 
 `level`
-:   heading level ([integer]{unknown-type="integer"})
+: heading level ([integer]{unknown-type="integer"})
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 `attr`
-:   element attributes ([Attr])
+: element attributes ([Attr])
 
 Returns:
 
@@ -2938,7 +2930,7 @@ Creates a line block element.
 Parameters:
 
 `content`
-:   lines ({[Inlines],\...})
+: lines ({[Inlines],\...})
 
 Returns:
 
@@ -2953,10 +2945,10 @@ Creates an ordered list.
 Parameters:
 
 `items`
-:   list items ({[Blocks],\...})
+: list items ({[Blocks],\...})
 
 `listAttributes`
-:   list parameters ([ListAttributes])
+: list parameters ([ListAttributes])
 
 Returns:
 
@@ -2971,7 +2963,7 @@ Creates a para element.
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -2986,7 +2978,7 @@ Creates a plain element.
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3001,10 +2993,10 @@ Creates a raw content block of the specified format.
 Parameters:
 
 `format`
-:   format of content (string)
+: format of content (string)
 
 `text`
-:   raw content (string)
+: raw content (string)
 
 Returns:
 
@@ -3019,22 +3011,22 @@ Creates a table element.
 Parameters:
 
 `caption`
-:   table caption ([Caption])
+: table caption ([Caption])
 
 `colspecs`
-:   column alignments and widths ({[ColSpec],\...})
+: column alignments and widths ({[ColSpec],\...})
 
 `head`
-:   table head ([TableHead])
+: table head ([TableHead])
 
 `bodies`
-:   table bodies ({[TableBody],\...})
+: table bodies ({[TableBody],\...})
 
 `foot`
-:   table foot ([TableFoot])
+: table foot ([TableFoot])
 
 `attr`
-:   element attributes ([Attr])
+: element attributes ([Attr])
 
 Returns:
 
@@ -3049,8 +3041,8 @@ Creates a [Blocks] list.
 Parameters:
 
 `block_like_elements`
-:   List where each element can be treated as a [Block] value, or
-    a single such value. ([Blocks])
+: List where each element can be treated as a [Block] value, or a
+  single such value. ([Blocks])
 
 Returns:
 
@@ -3065,10 +3057,10 @@ Creates a Cite inline element
 Parameters:
 
 `content`
-:   placeholder content ([Inlines])
+: placeholder content ([Inlines])
 
 `citations`
-:   List of Citations ({[Citation]{unknown-type="Citation"},\...})
+: List of Citations ({[Citation]{unknown-type="Citation"},\...})
 
 Returns:
 
@@ -3083,10 +3075,10 @@ Creates a Code inline element
 Parameters:
 
 `code`
-:   code string (string)
+: code string (string)
 
 `attr`
-:   additional attributes ([Attr])
+: additional attributes ([Attr])
 
 Returns:
 
@@ -3101,7 +3093,7 @@ Creates an inline element representing emphasized text.
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3116,16 +3108,16 @@ Creates an Image element
 Parameters:
 
 `caption`
-:   text used to describe the image ([Inlines])
+: text used to describe the image ([Inlines])
 
 `src`
-:   path to the image file (string)
+: path to the image file (string)
 
 `title`
-:   brief image description (string)
+: brief image description (string)
 
 `attr`
-:   image attributes ([Attr])
+: image attributes ([Attr])
 
 Returns:
 
@@ -3150,16 +3142,16 @@ Creates a link inline element, usually a hyperlink.
 Parameters:
 
 `content`
-:   text for this link ([Inlines])
+: text for this link ([Inlines])
 
 `target`
-:   the link target (string)
+: the link target (string)
 
 `title`
-:   brief link description (string)
+: brief link description (string)
 
 `attr`
-:   link attributes ([Attr])
+: link attributes ([Attr])
 
 Returns:
 
@@ -3174,10 +3166,10 @@ Creates a Math element, either inline or displayed.
 Parameters:
 
 `mathtype`
-:   rendering specifier ([MathType]{unknown-type="MathType"})
+: rendering specifier ([MathType]{unknown-type="MathType"})
 
 `text`
-:   math content (string)
+: math content (string)
 
 Returns:
 
@@ -3192,7 +3184,7 @@ Creates a Note inline element
 Parameters:
 
 `content`
-:   footnote block content ([Blocks])
+: footnote block content ([Blocks])
 
 Returns:
 
@@ -3208,10 +3200,10 @@ content.
 Parameters:
 
 `quotetype`
-:   type of quotes ([QuoteType]{unknown-type="QuoteType"})
+: type of quotes ([QuoteType]{unknown-type="QuoteType"})
 
 `content`
-:   inlines in quotes ([Inlines])
+: inlines in quotes ([Inlines])
 
 Returns:
 
@@ -3226,10 +3218,10 @@ Creates a raw inline element
 Parameters:
 
 `format`
-:   format of content (string)
+: format of content (string)
 
 `text`
-:   string content (string)
+: string content (string)
 
 Returns:
 
@@ -3244,7 +3236,7 @@ Creates text rendered in small caps
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3279,10 +3271,10 @@ Creates a Span inline element
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 `attr`
-:   additional attributes ([Attr])
+: additional attributes ([Attr])
 
 Returns:
 
@@ -3297,7 +3289,7 @@ Creates a Str inline element
 Parameters:
 
 `text`
-:    (string)
+:  (string)
 
 Returns:
 
@@ -3312,7 +3304,7 @@ Creates text which is struck out.
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3328,7 +3320,7 @@ bold font.
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3343,7 +3335,7 @@ Creates a Subscript inline element
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3358,7 +3350,7 @@ Creates a Superscript inline element
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3373,7 +3365,7 @@ Creates an Underline inline element
 Parameters:
 
 `content`
-:   inline content ([Inlines])
+: inline content ([Inlines])
 
 Returns:
 
@@ -3394,8 +3386,8 @@ Converts its argument into an [Inlines] list:
 Parameters:
 
 `inline_like_elements`
-:   List where each element can be treated as an [Inline] value,
-    or just a single such value. ([Inlines])
+: List where each element can be treated as an [Inline] value, or
+  just a single such value. ([Inlines])
 
 Returns:
 
@@ -3410,14 +3402,13 @@ Create a new set of attributes
 Parameters:
 
 `identifier`
-:   element identifier (string\|table\|[Attr])
+: element identifier (string\|table\|[Attr])
 
 `classes`
-:   element classes ({string,\...})
+: element classes ({string,\...})
 
 `attributes`
-:   table containing string keys and values
-    (table\|[AttributeList])
+: table containing string keys and values (table\|[AttributeList])
 
 Returns:
 
@@ -3432,10 +3423,10 @@ Creates a new Caption object.
 Parameters:
 
 `long`
-:   full caption ([Blocks])
+: full caption ([Blocks])
 
 `short`
-:   short summary caption ([Inlines])
+: short summary caption ([Inlines])
 
 Returns:
 
@@ -3452,21 +3443,21 @@ Create a new table cell.
 Parameters:
 
 `blocks`
-:   cell contents ([Blocks])
+: cell contents ([Blocks])
 
 `align`
-:   text alignment; defaults to `AlignDefault` ([Alignment])
+: text alignment; defaults to `AlignDefault` ([Alignment])
 
 `rowspan`
-:   number of rows occupied by the cell; defaults to `1`
-    ([integer]{unknown-type="integer"})
+: number of rows occupied by the cell; defaults to `1`
+  ([integer]{unknown-type="integer"})
 
 `colspan`
-:   number of columns occupied by the cell; defaults to `1`
-    ([integer]{unknown-type="integer"})
+: number of columns occupied by the cell; defaults to `1`
+  ([integer]{unknown-type="integer"})
 
 `attr`
-:   cell attributes ([Attr])
+: cell attributes ([Attr])
 
 Returns:
 
@@ -3479,7 +3470,7 @@ Returns:
 Parameters:
 
 `attribs`
-:   an attribute list (table\|[AttributeList])
+: an attribute list (table\|[AttributeList])
 
 Returns:
 
@@ -3494,23 +3485,23 @@ Creates a single citation.
 Parameters:
 
 `id`
-:   citation ID (e.g. BibTeX key) (string)
+: citation ID (e.g. BibTeX key) (string)
 
 `mode`
-:   citation rendering mode
-    ([CitationMode]{unknown-type="CitationMode"})
+: citation rendering mode
+  ([CitationMode]{unknown-type="CitationMode"})
 
 `prefix`
-:    ([Inlines])
+:  ([Inlines])
 
 `suffix`
-:    ([Inlines])
+:  ([Inlines])
 
 `note_num`
-:   note number ([integer]{unknown-type="integer"})
+: note number ([integer]{unknown-type="integer"})
 
 `hash`
-:   hash number ([integer]{unknown-type="integer"})
+: hash number ([integer]{unknown-type="integer"})
 
 Returns:
 
@@ -3525,14 +3516,14 @@ Creates a new ListAttributes object.
 Parameters:
 
 `start`
-:   number of the first list item
-    ([integer]{unknown-type="integer"})
+: number of the first list item
+  ([integer]{unknown-type="integer"})
 
 `style`
-:   style used for list numbering (string)
+: style used for list numbering (string)
 
 `delimiter`
-:   delimiter of list numbers (string)
+: delimiter of list numbers (string)
 
 Returns:
 
@@ -3547,14 +3538,39 @@ Creates a table row.
 Parameters:
 
 `cells`
-:   list of table cells in this row ({[Cell],\...})
+: list of table cells in this row ({[Cell],\...})
 
 `attr`
-:   row attributes ([Attr])
+: row attributes ([Attr])
 
 Returns:
 
 - new Row object ([Row])
+
+### TableBody {#pandoc.TableBody}
+
+`TableBody ([body[, head[, row_head_columns[, attr]]]])`
+
+Creates a table body.
+
+Parameters:
+
+`body`
+: list of table rows ({[Row],\...})
+
+`head`
+: intermediate head ({[Row],\...})
+
+`row_head_columns`
+: number of columns taken up by the row head of each row of the
+  TableBody ([integer]{unknown-type="integer"})
+
+`attr`
+: table body attributes ([Attr])
+
+Returns:
+
+- new TableBody object ([TableBody])
 
 ### TableFoot {#pandoc.TableFoot}
 
@@ -3565,10 +3581,10 @@ Creates a table foot.
 Parameters:
 
 `rows`
-:   list of table rows ({[Row],\...})
+: list of table rows ({[Row],\...})
 
 `attr`
-:   table foot attributes ([Attr])
+: table foot attributes ([Attr])
 
 Returns:
 
@@ -3583,10 +3599,10 @@ Creates a table head.
 Parameters:
 
 `rows`
-:   list of table rows ({[Row],\...})
+: list of table rows ({[Row],\...})
 
 `attr`
-:   table head attributes ([Attr])
+: table head attributes ([Attr])
 
 Returns:
 
@@ -3618,19 +3634,19 @@ Usage:
 Parameters:
 
 `caption`
-:   table caption ([Inlines])
+: table caption ([Inlines])
 
 `align`
-:   column alignments ({[Alignment],\...})
+: column alignments ({[Alignment],\...})
 
 `widths`
-:   relative column widths ({number,\...})
+: relative column widths ({number,\...})
 
 `header`
-:   table header row ({[Blocks],\...})
+: table header row ({[Blocks],\...})
 
 `rows`
-:   table rows ({{[Blocks],\...},\...})
+: table rows ({{[Blocks],\...},\...})
 
 Returns:
 
@@ -3898,6 +3914,33 @@ Parameters:
 
 Returns: the transformed inline element
 
+### `with_state (options, callback)` {#pandoc.with_state}
+
+Runs a function with a modified pandoc state.
+
+The given callback is invoked after setting the pandoc state to the
+given values. The modifiable options are restored to their original
+values once the callback has returned.
+
+The following state variables can be controlled:
+
+  - `request_headers` (list of key-value tuples)
+  - `resource_path` (list of filepaths)
+  - `user_data_dir` (string)
+
+Other options are ignored, and the rest of the state is not modified.
+
+Usage:
+
+    local opts = {
+      request_headers = {
+        {'Authorization', 'Basic my-secret'}
+      }
+    }
+    pandoc.with_state(opts, function ()
+      local mime, contents = pandoc.mediabag.fetch(image_url)
+    )
+
 ### `read (markup[, format[, reader_options[, read_env]]])` {#pandoc.read}
 
 Parse the given string into a Pandoc document.
@@ -4053,7 +4096,7 @@ the list of arguments from the global `arg`.
 Parameters:
 
 `args`
-:   list of command line arguments ({string,\...})
+: list of command line arguments ({string,\...})
 
 Returns:
 
@@ -4090,8 +4133,8 @@ without prompting for user input.
 Parameters:
 
 `env`
-:   Extra environment; the global environment is merged into this
-    table. (table)
+: Extra environment; the global environment is merged into this
+  table. (table)
 
 Returns:
 
@@ -4135,16 +4178,16 @@ Usage
 Parameters:
 
 `blocks`
-:   List of [Block] elements to be flattened. ([Blocks])
+: List of [Block] elements to be flattened. ([Blocks])
 
 `sep`
-:   List of [Inline] elements inserted as separator between two
-    consecutive blocks; defaults to `{pandoc.LineBreak()}`.
-    ([Inlines])
+: List of [Inline] elements inserted as separator between two
+  consecutive blocks; defaults to `{pandoc.LineBreak()}`.
+  ([Inlines])
 
 Returns:
 
--  ([Inlines])
+- ([Inlines])
 
 *Since: 2.2.3*
 
@@ -4166,13 +4209,40 @@ Usage:
 Parameters:
 
 `doc`
-:   document ([Pandoc])
+: document ([Pandoc])
 
 Returns:
 
 - processed document ([Pandoc])
 
 *Since: 2.19.1*
+
+### documentation {#pandoc.utils.documentation}
+
+`documentation (object[, format])`
+
+Return the documentation for a function or module defined by
+pandoc. Throws an error if there is no documentation for the given
+object.
+
+The result format can be any textual format accepted by
+`pandoc.write`, and the documentation will be returned in that
+format. Additionally, the special format `blocks` is accepted, in
+which case the documentation is returned as [Blocks].
+
+Parameters:
+
+`object`
+: Retrieve documentation for this object (any)
+
+`format`
+: result format; defaults to `'ansi'` (string\|table)
+
+Returns:
+
+- rendered documentation (string\|[Blocks])
+
+*Since: 3.8.4*
 
 ### equals {#pandoc.utils.equals}
 
@@ -4188,10 +4258,10 @@ operator instead.
 Parameters:
 
 `element1`
-:    (any)
+: (any)
 
 `element2`
-:    (any)
+: (any)
 
 Returns:
 
@@ -4218,7 +4288,7 @@ Usage:
 Parameters:
 
 `simple_tbl`
-:    ([SimpleTable])
+: ([SimpleTable])
 
 Returns:
 
@@ -4241,15 +4311,14 @@ gaps, and so that the base level is the level specified.
 Parameters:
 
 `number_sections`
-:   whether section divs should get an additional `number`
-    attribute containing the section number. (boolean)
+: whether section divs should get an additional `number` attribute
+  containing the section number. (boolean)
 
 `baselevel`
-:   shift top-level headings to this level
-    ([integer]{unknown-type="integer"}\|nil)
+: shift top-level headings to this level (integer\|nil)
 
 `blocks`
-:   list of blocks to process ([Blocks])
+: list of blocks to process ([Blocks])
 
 Returns:
 
@@ -4269,12 +4338,11 @@ Returns nil instead of a string if the conversion failed.
 Parameters:
 
 `date`
-:   the date string (string)
+: the date string (string)
 
 Returns:
 
-- normalized date, or nil if normalization failed. ([string or
-  nil]{unknown-type="string or nil"})
+- normalized date, or nil if normalization failed. (string\|nil)
 
 *Since: 2.0.6*
 
@@ -4304,7 +4372,7 @@ Usage:
 Parameters:
 
 `doc`
-:   document ([Pandoc])
+: document ([Pandoc])
 
 Returns:
 
@@ -4321,14 +4389,14 @@ Filter the given doc by passing it through a JSON filter.
 Parameters:
 
 `doc`
-:   the Pandoc document to filter ([Pandoc])
+: the Pandoc document to filter ([Pandoc])
 
 `filter`
-:   filter to run (string)
+: filter to run (string)
 
 `args`
-:   list of arguments passed to the filter. Defaults to
-    `{FORMAT}`. ({string,\...})
+: list of arguments passed to the filter. Defaults to `{FORMAT}`.
+  ({string,\...})
 
 Returns:
 
@@ -4347,13 +4415,13 @@ The filter will be run in the current Lua process.
 Parameters:
 
 `doc`
-:   the Pandoc document to filter ([Pandoc])
+: the Pandoc document to filter ([Pandoc])
 
 `filter`
-:   filepath of the filter to run (string)
+: filepath of the filter to run (string)
 
 `env`
-:   environment to load and run the filter in (table)
+: environment to load and run the filter in (table)
 
 Returns:
 
@@ -4370,7 +4438,7 @@ Computes the SHA1 hash of the given string input.
 Parameters:
 
 `input`
-:    (string)
+: (string)
 
 Returns:
 
@@ -4388,8 +4456,8 @@ string with all formatting removed.
 Parameters:
 
 `element`
-:   some pandoc AST element ([AST
-    element]{unknown-type="AST element"})
+: some pandoc AST element
+  ([Pandoc]\|[Block]\|[Inline]\|[Caption]\|[Cell]\|[MetaValue])
 
 Returns:
 
@@ -4412,8 +4480,7 @@ Usage:
 Parameters:
 
 `n`
-:   positive integer below 4000
-    ([integer]{unknown-type="integer"})
+: positive integer below 4000 (integer)
 
 Returns:
 
@@ -4438,7 +4505,7 @@ Usage:
 Parameters:
 
 `tbl`
-:   a table ([Block])
+: a table ([Block])
 
 Returns:
 
@@ -4473,7 +4540,7 @@ Usage:
 Parameters:
 
 `value`
-:   any Lua value (any)
+: any Lua value (any)
 
 Returns:
 
@@ -4490,8 +4557,7 @@ Creates a Version object.
 Parameters:
 
 `v`
-:   version description ([version string, list of integers, or
-    integer]{unknown-type="version string, list of integers, or integer"})
+: version description ([Version]\|string\|{integer,\...}\|number)
 
 Returns:
 
@@ -4524,8 +4590,8 @@ Removes a single entry from the media bag.
 Parameters:
 
 `filepath`
-:   Filename of the item to deleted. The media bag will be left
-    unchanged if no entry with the given filename exists. (string)
+: Filename of the item to deleted. The media bag will be left
+  unchanged if no entry with the given filename exists. (string)
 
 *Since: 2.7.3*
 
@@ -4558,12 +4624,13 @@ Usage:
 Parameters:
 
 `source`
-:   path to a resource; either a local file path or URI (string)
+: path to a resource; either a local file path or URI (string)
 
 Returns:
 
 - The entry's MIME type, or `nil` if the file was not found.
   (string)
+
 - Contents of the file, or `nil` if the file was not found.
   (string)
 
@@ -4583,7 +4650,7 @@ processed again.
 Parameters:
 
 `doc`
-:   document from which to fill the mediabag ([Pandoc])
+: document from which to fill the mediabag ([Pandoc])
 
 Returns:
 
@@ -4608,13 +4675,14 @@ Usage:
 Parameters:
 
 `filepath`
-:   filename and path relative to the output folder. (string)
+: filename and path relative to the output folder. (string)
 
 `mimetype`
-:   the item's MIME type; omit if unknown or unavailable. (string)
+: the item's MIME type; use `nil` if the MIME type is unknown or
+  unavailable. (string\|nil)
 
 `contents`
-:   the binary contents of the file. (string)
+: the binary contents of the file. (string)
 
 *Since: 2.0*
 
@@ -4689,12 +4757,13 @@ Usage:
 Parameters:
 
 `filepath`
-:   name of the file to look up. (string)
+: name of the file to look up. (string)
 
 Returns:
 
 - The entry's MIME type, or nil if the file was not found.
   (string)
+
 - Contents of the file, or nil if the file was not found. (string)
 
 *Since: 2.0*
@@ -4720,10 +4789,10 @@ Example:
 Parameters:
 
 `mime_type`
-:   MIME type of the data (string)
+: MIME type of the data (string)
 
 `raw_data`
-:   data to encode (string)
+: data to encode (string)
 
 Returns:
 
@@ -4744,10 +4813,10 @@ found in the mediabag.
 Parameters:
 
 `dir`
-:   path of the target directory (string)
+: path of the target directory (string)
 
 `fp`
-:   canonical name (relative path) of resource (string)
+: canonical name (relative path) of resource (string)
 
 *Since: 3.0*
 
@@ -5021,12 +5090,11 @@ have an effect when reading a format but not when writing it, or
 Parameters:
 
 `format`
-:   format name (string)
+: format name (string)
 
 Returns:
 
-- all extensions supported for `format`
-  ([FormatExtensions]{unknown-type="FormatExtensions"})
+- all extensions supported for `format` ([FormatExtensions])
 
 *Since: 3.0*
 
@@ -5041,12 +5109,11 @@ a fallback list of extensions even for unknown formats.
 Parameters:
 
 `format`
-:   format name (string)
+: format name (string)
 
 Returns:
 
-- default extensions enabled for `format`
-  ([FormatExtensions]{unknown-type="FormatExtensions"})
+- default extensions enabled for `format` ([FormatExtensions])
 
 *Since: 3.0*
 
@@ -5066,7 +5133,7 @@ global in custom readers and writers.
 Parameters:
 
 `format`
-:   format identifier (string)
+: format identifier (string)
 
 Returns:
 
@@ -5081,7 +5148,7 @@ Returns:
 Parameters:
 
 `path`
-:   file path, or list of paths (string\|{string,\...})
+: file path, or list of paths (string\|{string,\...})
 
 Returns:
 
@@ -5118,10 +5185,10 @@ SVG.
 Parameters:
 
 `image`
-:   image data (string)
+: image data (string)
 
 `opts`
-:   writer options ([WriterOptions]\|table)
+: writer options ([WriterOptions]\|table)
 
 Returns:
 
@@ -5141,7 +5208,7 @@ Formats recognized by pandoc include *png*, *gif*, *tiff*, *jpeg*,
 Parameters:
 
 `image`
-:   binary image data (string)
+: binary image data (string)
 
 Returns:
 
@@ -5185,10 +5252,10 @@ The special handling of AST elements can be disabled by setting
 Parameters:
 
 `str`
-:   JSON string (string)
+: JSON string (string)
 
 `pandoc_types`
-:   whether to use pandoc types when possible. (boolean)
+: whether to use pandoc types when possible. (boolean)
 
 Returns:
 
@@ -5210,7 +5277,7 @@ valid JSON string, but this is not checked.
 Parameters:
 
 `object`
-:   object to convert (any)
+: object to convert (any)
 
 Returns:
 
@@ -5237,7 +5304,7 @@ Reports a ScriptingInfo message to pandoc's logging system.
 Parameters:
 
 `message`
-:   the info message (string)
+: the info message (string)
 
 *Since: 3.2*
 
@@ -5254,7 +5321,7 @@ following thereafter.
 Parameters:
 
 `fn`
-:   function to be silenced (function)
+: function to be silenced (function)
 
 Returns:
 
@@ -5274,7 +5341,7 @@ will be printed to stderr unless logging verbosity has been set to
 Parameters:
 
 `message`
-:   the warning message (string)
+: the warning message (string)
 
 *Since: 3.2*
 
@@ -5309,7 +5376,7 @@ separator and everything after from the given path.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
@@ -5331,10 +5398,10 @@ symlink. Types other than those will cause an error.
 Parameters:
 
 `path`
-:   file path to check (string)
+: file path to check (string)
 
 `type`
-:   the required type of the filesystem object (string)
+: the required type of the filesystem object (string)
 
 Returns:
 
@@ -5352,7 +5419,7 @@ Get the file name.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
@@ -5369,7 +5436,7 @@ Checks whether a path is absolute, i.e. not fixed to a root.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
@@ -5387,7 +5454,7 @@ Checks whether a path is relative or fixed to a root.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
@@ -5405,7 +5472,7 @@ Join path elements back together by the directory separator.
 Parameters:
 
 `filepaths`
-:   path components ({string,\...})
+: path components ({string,\...})
 
 Returns:
 
@@ -5425,13 +5492,13 @@ For a worked example see [this blog post].
 Parameters:
 
 `path`
-:   path to be made relative (string)
+: path to be made relative (string)
 
 `root`
-:   root path (string)
+: root path (string)
 
 `unsafe`
-:   whether to allow `..` in the result. (boolean)
+: whether to allow `..` in the result. (boolean)
 
 Returns:
 
@@ -5455,7 +5522,7 @@ Normalizes a path.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
@@ -5472,7 +5539,7 @@ Splits a path by the directory separator.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
@@ -5492,11 +5559,12 @@ extension.
 Parameters:
 
 `filepath`
-:   path (string)
+: path (string)
 
 Returns:
 
 - filepath without extension (string)
+
 - extension or empty string (string)
 
 *Since: 2.12*
@@ -5512,7 +5580,7 @@ character. Blank items are ignored on Windows, and converted to
 Parameters:
 
 `search_path`
-:   platform-specific search path (string)
+: platform-specific search path (string)
 
 Returns:
 
@@ -5571,10 +5639,10 @@ Usage:
 Parameters:
 
 `blocks`
-:   document blocks to process ([Blocks]\|[Pandoc])
+: document blocks to process ([Blocks]\|[Pandoc])
 
 `opts`
-:   options (table)
+: options (table)
 
 Returns:
 
@@ -5593,11 +5661,11 @@ blocks).
 Parameters:
 
 `blocks`
-:   document body ([Blocks]\|[Pandoc])
+: document body ([Blocks]\|[Pandoc])
 
 Returns:
 
-- slide level ([integer]{unknown-type="integer"})
+- slide level (integer)
 
 *Since: 3.0*
 
@@ -5610,43 +5678,43 @@ Converts a [Pandoc] document into a [ChunkedDoc].
 Parameters:
 
 `doc`
-:   document to split ([Pandoc])
+: document to split ([Pandoc])
 
 `opts`
 
-:   Splitting options.
+: Splitting options.
 
-    The following options are supported:
+  The following options are supported:
 
-        `path_template`
-        :   template used to generate the chunks' filepaths
-            `%n` will be replaced with the chunk number (padded with
-            leading 0s to 3 digits), `%s` with the section number of
-            the heading, `%h` with the (stringified) heading text,
-            `%i` with the section identifier. For example,
-            `"section-%s-%i.html"` might be resolved to
-            `"section-1.2-introduction.html"`.
+      `path_template`
+      :   template used to generate the chunks' filepaths
+          `%n` will be replaced with the chunk number (padded with
+          leading 0s to 3 digits), `%s` with the section number of
+          the heading, `%h` with the (stringified) heading text,
+          `%i` with the section identifier. For example,
+          `"section-%s-%i.html"` might be resolved to
+          `"section-1.2-introduction.html"`.
 
-            Default is `"chunk-%n"` (string)
+          Default is `"chunk-%n"` (string)
 
-        `number_sections`
-        :   whether sections should be numbered; default is `false`
-            (boolean)
+      `number_sections`
+      :   whether sections should be numbered; default is `false`
+          (boolean)
 
-        `chunk_level`
-        :   The heading level the document should be split into
-            chunks. The default is to split at the top-level, i.e.,
-            `1`. (integer)
+      `chunk_level`
+      :   The heading level the document should be split into
+          chunks. The default is to split at the top-level, i.e.,
+          `1`. (integer)
 
-        `base_heading_level`
-        :   The base level to be used for numbering. Default is `nil`
-            (integer|nil)
+      `base_heading_level`
+      :   The base level to be used for numbering. Default is `nil`
+          (integer|nil)
 
-    (table)
+  (table)
 
 Returns:
 
--  ([ChunkedDoc])
+- ([ChunkedDoc])
 
 *Since: 3.0*
 
@@ -5659,11 +5727,11 @@ Generates a table of contents for the given object.
 Parameters:
 
 `toc_source`
-:   list of command line arguments
-    ([Blocks]\|[Pandoc]\|[ChunkedDoc])
+: list of command line arguments
+  ([Blocks]\|[Pandoc]\|[ChunkedDoc])
 
 `opts`
-:   options ([WriterOptions])
+: options ([WriterOptions])
 
 Returns:
 
@@ -5698,14 +5766,14 @@ Example:
 Parameters:
 
 `inlines`
-:   base for identifier ([Inlines])
+: base for identifier ([Inlines])
 
 `used`
-:   set of identifiers (string keys, boolean values) that have
-    already been used. (table)
+: set of identifiers (string keys, boolean values) that have
+  already been used. (table)
 
 `exts`
-:   list of format extensions ({string,\...})
+: list of format extensions ({string,\...})
 
 Returns:
 
@@ -5746,7 +5814,7 @@ versions and on different platforms.
 
 Returns:
 
-- CPU time in picoseconds ([integer]{unknown-type="integer"})
+- CPU time in picoseconds (integer)
 
 *Since: 3.1.1*
 
@@ -5760,22 +5828,24 @@ Executes a system command with the given arguments and `input` on
 Parameters:
 
 `command`
-:   command to execute (string)
+: command to execute (string)
 
 `args`
-:   command arguments ({string,\...})
+: command arguments ({string,\...})
 
 `input`
-:   input on stdin (string)
+: input on stdin (string)
 
 `opts`
-:   process options (table)
+: process options (table)
 
 Returns:
 
 - exit code -- `false` on success, an integer otherwise
-  ([integer]{unknown-type="integer"}\|boolean)
+  (integer\|boolean)
+
 - stdout (string)
+
 - stderr (string)
 
 *Since: 3.7.1*
@@ -5790,10 +5860,10 @@ exists, it is overwritten.
 Parameters:
 
 `source`
-:   source file (string)
+: source file (string)
 
 `target`
-:   target destination (string)
+: target destination (string)
 
 *Since: 3.7.1*
 
@@ -5831,8 +5901,8 @@ List the contents of a directory.
 Parameters:
 
 `directory`
-:   Path of the directory whose contents should be listed.
-    Defaults to `.`. (string)
+: Path of the directory whose contents should be listed. Defaults
+  to `.`. (string)
 
 Returns:
 
@@ -5858,10 +5928,10 @@ necessary.
 Parameters:
 
 `dirname`
-:   name of the new directory (string)
+: name of the new directory (string)
 
 `create_parent`
-:   create parent directory if necessary (boolean)
+: create parent directory if necessary (boolean)
 
 *Since: 2.19*
 
@@ -5872,7 +5942,7 @@ Parameters:
 Parameters:
 
 `filepath`
-:   File to read (string)
+: File to read (string)
 
 Returns:
 
@@ -5900,10 +5970,10 @@ the source path to its destination before deleting the source.
 Parameters:
 
 `old`
-:   original path (string)
+: original path (string)
 
 `new`
-:   new path (string)
+: new path (string)
 
 *Since: 3.7.1*
 
@@ -5916,7 +5986,7 @@ Removes the directory entry for an existing file.
 Parameters:
 
 `filename`
-:   file to remove (string)
+: file to remove (string)
 
 *Since: 3.7.1*
 
@@ -5930,10 +6000,10 @@ delete the directory and its contents recursively.
 Parameters:
 
 `dirname`
-:   name of the directory to delete (string)
+: name of the directory to delete (string)
 
 `recursive`
-:   delete content recursively (boolean)
+: delete content recursively (boolean)
 
 *Since: 2.19*
 
@@ -5947,11 +6017,12 @@ The times are returned as strings using the ISO 8601 format.
 Parameters:
 
 `filepath`
-:   file or directory path (string)
+: file or directory path (string)
 
 Returns:
 
 - time at which the file or directory was last modified (table)
+
 - time at which the file or directory was last accessed (table)
 
 *Since: 3.7.1*
@@ -5969,11 +6040,11 @@ action.
 Parameters:
 
 `environment`
-:   Environment variables and their values to be set before
-    running `callback` (table)
+: Environment variables and their values to be set before running
+  `callback` (table)
 
 `callback`
-:   Action to execute in the custom environment (function)
+: Action to execute in the custom environment (function)
 
 Returns:
 
@@ -5991,16 +6062,16 @@ The directory is deleted after the callback returns.
 Parameters:
 
 `parent_dir`
-:   Parent directory to create the directory in. If this parameter
-    is omitted, the system's canonical temporary directory is
-    used. (string)
+: Parent directory to create the directory in. If this parameter
+  is omitted, the system's canonical temporary directory is used.
+  (string)
 
 `templ`
-:   Directory name template. (string)
+: Directory name template. (string)
 
 `callback`
-:   Function which takes the name of the temporary directory as
-    its first argument. (function)
+: Function which takes the name of the temporary directory as its
+  first argument. (function)
 
 Returns:
 
@@ -6020,11 +6091,11 @@ error occurs while running the callback action.
 Parameters:
 
 `directory`
-:   Directory in which the given `callback` should be executed
-    (string)
+: Directory in which the given `callback` should be executed
+  (string)
 
 `callback`
-:   Action to execute in the given directory (function)
+: Action to execute in the given directory (function)
 
 Returns:
 
@@ -6041,10 +6112,10 @@ Writes a string to a file.
 Parameters:
 
 `filepath`
-:   path to target file (string)
+: path to target file (string)
 
 `contents`
-:   file contents (string)
+: file contents (string)
 
 *Since: 3.7.1*
 
@@ -6062,20 +6133,18 @@ Parameters:
 
 `xdg_directory_type`
 
-:   The type of the XDG directory or search path. Must be one of
-    `config`, `data`, `cache`, `state`, `datadirs`, or
-    `configdirs`.
+: The type of the XDG directory or search path. Must be one of
+  `config`, `data`, `cache`, `state`, `datadirs`, or `configdirs`.
 
-    Matching is case-insensitive, and underscores and `XDG`
-    prefixes are ignored, so a value like `XDG_DATA_DIRS` is also
-    acceptable.
+  Matching is case-insensitive, and underscores and `XDG` prefixes
+  are ignored, so a value like `XDG_DATA_DIRS` is also acceptable.
 
-    The `state` directory might not be available, depending on the
-    version of the underlying Haskell library. (string)
+  The `state` directory might not be available, depending on the
+  version of the underlying Haskell library. (string)
 
 `filepath`
-:   relative path that is appended to the path; ignored if the
-    result is a list of search paths. (string)
+: relative path that is appended to the path; ignored if the
+  result is a list of search paths. (string)
 
 Returns:
 
@@ -6087,7 +6156,10 @@ Returns:
 <!-- END: AUTOGENERATED CONTENT -->
 
 
-<!-- BEGIN: AUTOGENERATED CONTENT for module pandoc.layout -->
+<!-- Auto-generation temporarily disabled; needs updates in the documenation
+renderer and in `hslua-packaging`. -->
+
+<!-- BEGIN DISABLED: AUTOGENERATED CONTENT for module pandoc.layout -->
 
 # Module pandoc.layout
 
@@ -6536,7 +6608,7 @@ Returns:
 `render (doc[, colwidth[, style]])`
 
 Render a [Doc]. The text is reflowed on breakable spaces to match
-the given line length. Text is not reflowed if the line line
+the given line length. Text is not reflowed if the line
 length parameter is omitted or nil.
 
 Parameters:
@@ -6800,9 +6872,14 @@ Scaffolding for custom writers.
 
 ### Writer {#pandoc.scaffolding.Writer}
 
-An object to be used as a `Writer` function; the construct handles
-most of the boilerplate, expecting only render functions for all
-AST elements (table)
+A callable table for defining a custom writer. Assign it to the
+global `Writer` and define renderers on `Writer.Block` and
+`Writer.Inline` for the element types your input uses. Use
+`Writer.Blocks` and `Writer.Inlines` to render lists of child
+elements. The scaffold handles metadata and applies a template
+when one is provided. See the [custom writer walkthrough] for an
+example. (table)
+
 <!-- END: AUTOGENERATED CONTENT -->
 
 <!-- BEGIN: AUTOGENERATED CONTENT for module pandoc.text -->
@@ -6841,10 +6918,10 @@ Note that the default code page on Windows is available through
 Parameters:
 
 `s`
-:   string to be converted (string)
+: string to be converted (string)
 
 `encoding`
-:   target encoding (string)
+: target encoding (string)
 
 Returns:
 
@@ -6862,11 +6939,11 @@ characters.
 Parameters:
 
 `s`
-:   UTF-8 encoded string (string)
+: UTF-8 encoded string (string)
 
 Returns:
 
-- length ([integer]{unknown-type="integer"}\|string)
+- length (integer\|string)
 
 *Since: 2.0.3*
 
@@ -6879,7 +6956,7 @@ Returns a copy of a UTF-8 string, converted to lowercase.
 Parameters:
 
 `s`
-:   UTF-8 string to convert to lowercase (string)
+: UTF-8 string to convert to lowercase (string)
 
 Returns:
 
@@ -6896,7 +6973,7 @@ Returns a copy of a UTF-8 string, with characters reversed.
 Parameters:
 
 `s`
-:   UTF-8 string to revert (string)
+: UTF-8 string to revert (string)
 
 Returns:
 
@@ -6914,13 +6991,13 @@ rules.
 Parameters:
 
 `s`
-:   UTF-8 string (string)
+: UTF-8 string (string)
 
 `i`
-:   substring start position ([integer]{unknown-type="integer"})
+: substring start position (integer)
 
 `j`
-:   substring end position ([integer]{unknown-type="integer"})
+: substring end position (integer)
 
 Returns:
 
@@ -6940,7 +7017,7 @@ include numbers, parentheses, and plus/minus.
 Parameters:
 
 `input`
-:   string to convert to subscript characters (string)
+: string to convert to subscript characters (string)
 
 Returns:
 
@@ -6961,7 +7038,7 @@ include numbers, parentheses, and plus/minus.
 Parameters:
 
 `input`
-:   string to convert to superscript characters (string)
+: string to convert to superscript characters (string)
 
 Returns:
 
@@ -6986,10 +7063,10 @@ Note that the default code page on Windows is available through
 Parameters:
 
 `s`
-:   UTF-8 string (string)
+: UTF-8 string (string)
 
 `enc`
-:   target encoding (string)
+: target encoding (string)
 
 Returns:
 
@@ -7006,7 +7083,7 @@ Returns a copy of a UTF-8 string, converted to uppercase.
 Parameters:
 
 `s`
-:   UTF-8 string to convert to uppercase (string)
+: UTF-8 string to convert to uppercase (string)
 
 Returns:
 
@@ -7037,10 +7114,10 @@ aforementioned types, or a nested context.
 Parameters:
 
 `template`
-:   template to apply ([Template])
+: template to apply ([Template])
 
 `context`
-:   variable values (table)
+: variable values (table)
 
 Returns:
 
@@ -7065,12 +7142,12 @@ An error is raised if compilation fails.
 Parameters:
 
 `template`
-:   template string (string)
+: template string (string)
 
 `templates_path`
-:   parameter to determine a default path and extension for
-    partials; uses the data files templates path by default.
-    (string)
+: parameter to determine a default path and extension for
+  partials; uses the data files templates path by default.
+  (string)
 
 Returns:
 
@@ -7088,8 +7165,8 @@ error is thrown if no such template can be found.
 Parameters:
 
 `writer`
-:   name of the writer for which the template should be retrieved;
-    defaults to the global `FORMAT`. (string)
+: name of the writer for which the template should be retrieved;
+  defaults to the global `FORMAT`. (string)
 
 Returns:
 
@@ -7111,7 +7188,7 @@ an error if no file is found.
 Parameters:
 
 `filename`
-:   name of the template (string)
+: name of the template (string)
 
 Returns:
 
@@ -7130,13 +7207,13 @@ values.
 Parameters:
 
 `meta`
-:   document metadata ([Meta])
+: document metadata ([Meta])
 
 `blocks_writer`
-:   converter from [Blocks] to [Doc] values (function)
+: converter from [Blocks] to [Doc] values (function)
 
 `inlines_writer`
-:   converter from [Inlines] to [Doc] values (function)
+: converter from [Inlines] to [Doc] values (function)
 
 Returns:
 
@@ -7146,7 +7223,7 @@ Returns:
 
 ## Types {#pandoc.template-types}
 
-### Template {#type-pandoc.Template}
+### Template {#type-pandoc.template.Template}
 
 <!-- END: AUTOGENERATED CONTENT -->
 
@@ -7165,9 +7242,9 @@ Constructors for types that are not part of the pandoc AST.
 Parameters:
 
 `version_specifier`
-:   A version string like `'2.7.3'`, a Lua number like `2.0`, a
-    list of integers like `{2,7,3}`, or a Version object.
-    (string\|number\|{[integer]{unknown-type="integer"},\...}\|[Version])
+: A version string like `'2.7.3'`, a Lua number like `2.0`, a list
+  of integers like `{2,7,3}`, or a Version object.
+  (string\|number\|{integer,\...}\|[Version])
 
 Returns:
 
@@ -7175,9 +7252,71 @@ Returns:
 
 *Since: 2.7.3*
 
+### Sources {#pandoc.types.Sources}
+
+`Sources (srcs)`
+
+Creates a new Sources element, i.e., a list of [Source] items.
+
+Pandoc's text readers expect the input text to be paired with
+information on where the text originated, e.g., a file name. This
+abstraction is provided via the `Sources` type.
+
+Pandoc accepts a range of objects wherever a *Sources* list is
+expected:
+
+- a list of [Source] items;
+- a simple string, which becomes an unnamed source;
+- a list of table objects, where each table contains the fields
+  `name` (the filepath) and `text` (the file contents)
+
+A Sources list can be converted to a string via the default
+`tostring` Lua function. This will concatenate all source items.
+
+Parameters:
+
+`srcs`
+: sources (string\|{string,\...}\|table)
+
+Returns:
+
+- new Sources object ({[Source],\...})
+
+*Since: 3.9.1*
+
+## Types {#pandoc.types-types}
+
+### Source {#type-pandoc.types.Source}
+
+### Version {#type-pandoc.types.Version}
+
+#### Methods
+
+##### Version.must_be_at_least {#Version.must_be_at_least}
+
+`Version.must_be_at_least (self, reference[, msg])`
+
+Parameters:
+
+`self`
+: version to check ([Version])
+
+`reference`
+: minimum version ([Version])
+
+`msg`
+: alternative message (string)
+
+Returns:
+
+Returns no result, and throws an error if this version is older
+than `reference`.
+
 <!-- END: AUTOGENERATED CONTENT -->
 
-<!-- BEGIN: AUTOGENERATED CONTENT for module pandoc.zip -->
+<!-- Disabled due to limitations in the current documentation
+     renderer. -->
+<!-- BEGIN DISABLED: AUTOGENERATED CONTENT for module pandoc.zip -->
 
 # Module pandoc.zip
 
@@ -7236,7 +7375,7 @@ Parameters:
 :   uncompressed contents (string)
 
 `modtime`
-:   modification time ([integer]{unknown-type="integer"})
+:   modification time (integer)
 
 Returns:
 
@@ -7253,7 +7392,7 @@ Generates a ZipEntry from a file or directory.
 Parameters:
 
 `filepath`
-:    (string)
+:   (string)
 
 `opts`
 :   zip options (table)
@@ -7380,7 +7519,9 @@ Returns:
 
 - link target if entry represents a symbolic link (string\|nil)
 
-<!-- END: AUTOGENERATED CONTENT -->
+[zip.Entry]: #type-pandoc.zip.Entry
+[zip.Archive]: #type-pandoc.zip.Archive
+<!-- END DISABLED: AUTOGENERATED CONTENT -->
 
 <!-- BEGIN: GENERATED REFERENCE LINKS -->
 
@@ -7409,6 +7550,7 @@ Returns:
   [Table]: #type-table
   [Version]: #type-version
   [`list`]: #pandoc.mediabag.list
+  [FormatExtensions]: #FormatExtensions
   [WriterOptions]: #type-writeroptions
   [null]: #pandoc.json.null
   [this blog post]: http://neilmitchell.blogspot.co.uk/2015/10/filepaths-are-subtle-symlinks-are-hard.html
@@ -7416,5 +7558,5 @@ Returns:
   [XDG Base Directory Specification]: https://specifications.freedesktop.org/basedir-spec/latest/
   [Doc]: #type-doc
   [Template]: #type-template
-  [zip.Entry]: #type-pandoc.zip.Entry
-  [zip.Archive]: #type-pandoc.zip.Archive
+  [Source]: #type-pandoc.types.Source
+  [custom writer walkthrough]: custom-writers.html#reducing-boilerplate-with-pandoc.scaffolding.writer

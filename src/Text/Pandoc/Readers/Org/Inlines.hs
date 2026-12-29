@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {- |
@@ -32,10 +33,11 @@ import Text.TeXMath (DisplayType (..), readTeX, writePandoc)
 import Text.Pandoc.Sources (ToSources(..))
 import qualified Text.TeXMath.Readers.MathML.EntityMap as MathMLEntityMap
 import Safe (lastMay)
-import Control.Monad (guard, mplus, mzero, unless, when, void)
+import Control.Monad ((<$!>), guard, mplus, mzero, unless, when, void)
 import Control.Monad.Trans (lift)
-import Data.Char (isAlphaNum, isSpace)
+import Data.Char (isAlpha, isAlphaNum, isSpace)
 import qualified Data.Map as M
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -78,45 +80,104 @@ addToNotesTable note = do
 
 -- | Parse a single Org-mode inline element
 inline :: PandocMonad m => OrgParser m (F Inlines)
-inline =
-  choice [ whitespace
-         , linebreak
-         , cite
-         , footnote
-         , linkOrImage
-         , anchor
-         , inlineCodeBlock
-         , str
-         , endline
-         , subscript   -- takes precedence over underlined text
-         , superscript
-         , emphasizedText
-         , code
-         , math
-         , displayMath
-         , verbatim
-         , inlineLaTeX
-         , exportSnippet
-         , macro
-         , smartQuotes
-         , specialStrings
-         , symbol
-         ] <* (guard =<< newlinesCountWithinLimits)
-  <?> "inline"
+inline = do
+  mbc <- peekChar
+  (case mbc of
+     Nothing -> mzero
+     Just c | isStrEnd c -> inlineMarkup c
+            | otherwise -> inlineWord c)
+    <* (guard =<< newlinesCountWithinLimits)
+    <?> "inline"
+ where
+  -- Fast path for a character that starts a plain word.  Every
+  -- alternative in 'inlineMarkup' other than those below begins with a
+  -- character for which 'isStrEnd' holds, so none of them can match
+  -- here; and 'str' always succeeds, so nothing after it is reachable.
+  -- The remaining candidates are 'plainLink' (whose URI schemes all
+  -- start with a letter), the org-ref form of 'cite' (which must start
+  -- with "cite") and 'inlineCodeBlock' (which must start with "src_").
+  inlineWord c = case c of
+    'c' -> cite <|> plainLink <|> str
+    's' -> plainLink <|> inlineCodeBlock <|> str
+    _ | isAlpha c -> plainLink <|> str
+      | otherwise -> str
+
+  -- Dispatch on a character for which 'isStrEnd' holds.  Only the
+  -- parsers that can begin with that character are tried; 'symbol'
+  -- is the fallback.
+  inlineMarkup c = (case c of
+    ' '  -> whitespace
+    '\t' -> whitespace
+    '\n' -> endline
+    '['  -> cite <|> footnote <|> linkOrImage
+    '<'  -> linkOrImage <|> anchor
+    '\\' -> linebreak <|> math <|> displayMath <|> inlineLaTeX
+              <|> specialStrings
+    '_'  -> subscript   -- takes precedence over underlined text
+              <|> emphasizedText
+    '^'  -> superscript
+    '$'  -> math <|> displayMath
+    '~'  -> code
+    '='  -> verbatim
+    '@'  -> exportSnippet
+    '{'  -> macro
+    '"'  -> smartQuotes
+    '\'' -> smartQuotes
+    '-'  -> specialStrings
+    '.'  -> specialStrings
+    _ | c == '*' || c == '/' || c == '+' -> emphasizedText
+      | otherwise -> mzero) <|> symbol
 
 -- | Read the rest of the input as inlines.
 inlines :: PandocMonad m => OrgParser m (F Inlines)
-inlines = trimInlinesF . mconcat <$> many1 inline
+inlines = trimInlinesF . mconcat <$!> many1 inline
 
 -- treat these as potentially non-text when parsing inline:
 specialChars :: [Char]
 specialChars = "\"$'()*+-,./:;<=>@[\\]^_{|}~"
 
+-- | True for characters that terminate a plain 'str' run, i.e. the
+-- 'specialChars' plus whitespace and newlines.  Written as a @case@ so
+-- that GHC compiles it to a jump table instead of a linear scan over
+-- 'specialChars'; this predicate is applied to every input character.
+isStrEnd :: Char -> Bool
+isStrEnd c = case c of
+  ' '  -> True
+  '\t' -> True
+  '\n' -> True
+  '\r' -> True
+  '"'  -> True
+  '$'  -> True
+  '\'' -> True
+  '('  -> True
+  ')'  -> True
+  '*'  -> True
+  '+'  -> True
+  '-'  -> True
+  ','  -> True
+  '.'  -> True
+  '/'  -> True
+  ':'  -> True
+  ';'  -> True
+  '<'  -> True
+  '='  -> True
+  '>'  -> True
+  '@'  -> True
+  '['  -> True
+  '\\' -> True
+  ']'  -> True
+  '^'  -> True
+  '_'  -> True
+  '{'  -> True
+  '|'  -> True
+  '}'  -> True
+  '~'  -> True
+  _    -> False
+
 
 whitespace :: PandocMonad m => OrgParser m (F Inlines)
-whitespace = pure B.space <$ skipMany1 spaceChar
-                          <* updateLastPreCharPos
-                          <* updateLastForbiddenCharPos
+whitespace = pure B.space <$ takeWhile1P (\c -> c == ' ' || c == '\t')
+                          <* updateLastPreAndForbiddenCharPos
              <?> "whitespace"
 
 linebreak :: PandocMonad m => OrgParser m (F Inlines)
@@ -124,7 +185,7 @@ linebreak = try $ pure B.linebreak <$ string "\\\\" <* skipSpaces <* newline
 
 str :: PandocMonad m => OrgParser m (F Inlines)
 str = return . B.str <$>
-      ( many1Char (noneOf $ specialChars ++ "\n\r ") >>= updatePositions' )
+      ( takeWhile1P (not . isStrEnd) >>= updatePositions' )
       <* updateLastStrPos
   where
     updatePositions' str' = str' <$
@@ -222,7 +283,7 @@ citeItem = try $ do
 orgCiteKey :: PandocMonad m => OrgParser m Text
 orgCiteKey = do
   char '@'
-  T.pack <$> many1 (satisfy orgCiteKeyChar)
+  takeWhile1P orgCiteKeyChar
 
 orgCiteKeyChar :: Char -> Bool
 orgCiteKeyChar c =
@@ -243,11 +304,11 @@ rawAffix isPrefix = snd <$> withRaw
 
 citePrefix :: PandocMonad m => OrgParser m (F Inlines)
 citePrefix =
-  rawAffix True >>= parseFromString (trimInlinesF . mconcat <$> many inline)
+  rawAffix True >>= parseFromString (trimInlinesF . mconcat <$!> many inline)
 
 citeSuffix :: PandocMonad m => OrgParser m (F Inlines)
 citeSuffix =
-  rawAffix False >>= parseFromString (mconcat <$> many inline)
+  rawAffix False >>= parseFromString (mconcat <$!> many inline)
 
 citeStyle :: PandocMonad m => OrgParser m (CiteStyle, [CiteVariant])
 citeStyle = do
@@ -358,9 +419,9 @@ linkLikeOrgRefCite = try $ do
   mode <- orgRefCiteMode
   key  <- orgRefCiteKey
   _    <- string "]["
-  pre  <- trimInlinesF . mconcat <$> manyTill inline (try $ string "::")
+  pre  <- trimInlinesF . mconcat <$!> manyTill inline (try $ string "::")
   spc  <- option False (True <$ spaceChar)
-  suf  <- trimInlinesF . mconcat <$> manyTill inline (try $ string "]]")
+  suf  <- trimInlinesF . mconcat <$!> manyTill inline (try $ string "]]")
   return $ do
     pre' <- pre
     suf' <- suf
@@ -409,9 +470,9 @@ footnote = try $ do
 inlineNote :: PandocMonad m => OrgParser m (F Inlines)
 inlineNote = try $ do
   string "[fn:"
-  ref <- manyChar alphaNum
+  ref <- takeWhileP (\c -> isAlphaNum c || c == '-' || c == '_')
   char ':'
-  note <- fmap B.para . trimInlinesF . mconcat <$> many1Till inline (char ']')
+  note <- fmap B.para . trimInlinesF . mconcat <$!> many1Till inline (char ']')
   unless (T.null ref) $
        addToNotesTable ("fn:" <> ref, note)
   return $ B.note <$> note
@@ -440,7 +501,7 @@ explicitOrImageLink = try $ do
   char '['
   srcF   <- applyCustomLinkFormat =<< possiblyEmptyLinkTarget
   descr  <- enclosedRaw (char '[') (char ']')
-  titleF <- parseFromString (mconcat <$> many inline) descr
+  titleF <- parseFromString (mconcat <$!> many inline) descr
   char ']'
   return $ do
     src <- srcF
@@ -463,8 +524,9 @@ selflinkOrImage = try $ do
                       else returnF $ B.link nonDocTgt "" (B.str target)
 
 plainLink :: PandocMonad m => OrgParser m (F Inlines)
-plainLink = try $ do
-  (orig, src) <- uri
+plainLink = do
+  nextWordContains (== ':')  -- fast rejection
+  (orig, src) <- try uri
   returnF $ B.link src "" (B.str orig)
 
 angleLink :: PandocMonad m => OrgParser m (F Inlines)
@@ -501,7 +563,7 @@ linkToInlinesF linkStr =
 internalLink :: Text -> Inlines -> F Inlines
 internalLink link title = do
   ids <- asksF orgStateAnchorIds
-  if link `elem` ids
+  if link `Set.member` ids
     then return $ B.link ("#" <> link) "" title
     else let attr' = ("", ["spurious-link"] , [("target", link)])
          in return $ B.spanWith attr' (B.emph title)
@@ -547,7 +609,7 @@ inlineCodeBlock = try $ do
    orgInlineParamValue = try $
      skipSpaces
        *> notFollowedBy (char ':')
-       *> many1Char (noneOf "\t\n\r ]")
+       *> takeWhile1P (`notElem` ("\t\n\r ]" :: [Char]))
        <* skipSpaces
 
 
@@ -630,9 +692,12 @@ updatePositions :: PandocMonad m
                 -> OrgParser m Char
 updatePositions c = do
   st <- getState
-  let emphasisPreChars = orgStateEmphasisPreChars st
-  when (c `elem` emphasisPreChars) updateLastPreCharPos
-  when (c `elem` emphasisForbiddenBorderChars) updateLastForbiddenCharPos
+  case ( c `elem` orgStateEmphasisPreChars st
+       , c `elem` emphasisForbiddenBorderChars ) of
+    (True,  True)  -> updateLastPreAndForbiddenCharPos
+    (True,  False) -> updateLastPreCharPos
+    (False, True)  -> updateLastForbiddenCharPos
+    (False, False) -> return ()
   return c
 
 symbol :: PandocMonad m => OrgParser m (F Inlines)
@@ -652,10 +717,29 @@ emphasisBetween c = try $ do
 verbatimBetween :: PandocMonad m
                 => Char
                 -> OrgParser m Text
-verbatimBetween c = newlinesToSpaces <$>
-  try (emphasisStart c *> many1TillNOrLessNewlines 1 verbatimChar (emphasisEnd c))
+verbatimBetween c = newlinesToSpaces <$> try (emphasisStart c *> body)
  where
-   verbatimChar = noneOf "\n\r" >>= updatePositions
+   -- At most one newline is allowed in the verbatim text.
+   body = do
+     t <- try finalLine <|>
+          (\l r -> l <> "\n" <> r) <$> try (takeWhileP notEol <* newline)
+                                   <*> finalLine
+     t <$ guard (not (T.null t))
+   -- Text up to the closing delimiter on the current line.  The closing
+   -- delimiter can only occur at a @c@, and whether it is accepted there
+   -- depends only on the character before it, so we can consume runs of
+   -- other characters at once, recording just the last one's position if
+   -- it is a forbidden border char.  (Positions of emphasis pre chars
+   -- need not be recorded, since emphasis can't start inside verbatim.)
+   finalLine = T.concat <$> go
+   go = do
+     run <- takeWhileP (\d -> d /= c && notEol d)
+     case T.unsnoc run of
+       Just (_, d) | d `elem` emphasisForbiddenBorderChars ->
+         updateLastForbiddenCharPos
+       _ -> return ()
+     ([run] <$ emphasisEnd c) <|> (char c *> ((run :) . (T.singleton c :) <$> go))
+   notEol d = d /= '\n' && d /= '\r'
    newlinesToSpaces = T.map (\d -> if d == '\n' then ' ' else d)
 
 -- | Parses a raw string delimited by @c@ using Org's math rules
@@ -729,7 +813,7 @@ enclosedInlines :: (PandocMonad m, Show b) => OrgParser m a
                 -> OrgParser m b
                 -> OrgParser m (F Inlines)
 enclosedInlines start end = try $
-  trimInlinesF . mconcat <$> enclosed start end inline
+  trimInlinesF . mconcat <$!> enclosed start end inline
 
 enclosedRaw :: (PandocMonad m, Show b) => OrgParser m a
             -> OrgParser m b
@@ -801,21 +885,26 @@ notAfterForbiddenBorderChar = do
 
 -- | Read a sub- or superscript expression
 subOrSuperExpr :: PandocMonad m => OrgParser m (F Inlines)
-subOrSuperExpr = try $
-  simpleSubOrSuperText <|>
-  (choice [ charsInBalanced '{' '}' (T.singleton <$> noneOf "\n\r")
-          , enclosing ('(', ')') <$> charsInBalanced '(' ')' (T.singleton <$> noneOf "\n\r")
-          ] >>= parseFromString (mconcat <$> many inline))
- where enclosing (left, right) s = T.cons left $ T.snoc s right
+subOrSuperExpr = try $ do
+  subSupOption <- getExportSetting exportSubSuperscripts
+  case subSupOption of
+    SubSupNone   -> mzero
+    SubSupBraced -> bracedText
+    SubSupAll    -> simpleSubOrSuperText <|> bracedText <|> parenText
+ where
+   bracedText = charsInBalanced '{' '}' (T.singleton <$> noneOf "\n\r")
+                >>= parseFromString (mconcat <$!> many inline)
+   parenText = (enclosing ('(', ')') <$>
+                charsInBalanced '(' ')' (T.singleton <$> noneOf "\n\r"))
+               >>= parseFromString (mconcat <$!> many inline)
+   enclosing (left, right) s = T.cons left $ T.snoc s right
 
 simpleSubOrSuperText :: PandocMonad m => OrgParser m (F Inlines)
-simpleSubOrSuperText = try $ do
-  state <- getState
-  guard . exportSubSuperscripts . orgStateExportSettings $ state
+simpleSubOrSuperText = try $
   return . B.str <$>
     choice [ textStr "*"
            , mappend <$> option "" (T.singleton <$> oneOf "+-")
-                     <*> many1Char alphaNum
+                     <*> takeWhile1P isAlphaNum
            ]
 
 inlineLaTeX :: PandocMonad m => OrgParser m (F Inlines)
@@ -891,7 +980,7 @@ macro = try $ do
   recursionDepth <- orgStateMacroDepth <$> getState
   guard $ recursionDepth < 15
   string "{{{"
-  name <- manyChar alphaNum
+  name <- takeWhileP isAlphaNum
   args <- ([] <$ string "}}}")
           <|> char '(' *> argument `sepBy` char ',' <* eoa
   expander <- lookupMacro name <$> getState
@@ -899,7 +988,7 @@ macro = try $ do
     Nothing -> mzero
     Just fn -> do
       updateState $ \s -> s { orgStateMacroDepth = recursionDepth + 1 }
-      res <- parseFromString (mconcat <$> many inline) $ fn args
+      res <- parseFromString (mconcat <$!> many inline) $ fn args
       updateState $ \s -> s { orgStateMacroDepth = recursionDepth }
       return res
  where
@@ -913,8 +1002,7 @@ smartQuotes = do
   choice [doubleQuoted, singleQuoted, orgApostrophe]
   where
     orgApostrophe = do
-      (char '\'' <|> char '\8217') <* updateLastPreCharPos
-                                   <* updateLastForbiddenCharPos
+      (char '\'' <|> char '\8217') <* updateLastPreAndForbiddenCharPos
       returnF (B.str "\x2019")
 
 specialStrings :: PandocMonad m => OrgParser m (F Inlines)
@@ -922,7 +1010,7 @@ specialStrings = do
   guard =<< getExportSetting exportSpecialStrings
   choice [orgDash, orgEllipses, shyHyphen]
   where
-    shyHyphen   = pure <$> (B.str "\173" <$ string "\\-") <* updatePositions '-'
+    shyHyphen   = pure <$> (B.str "\173" <$ try (string "\\-")) <* updatePositions '-'
     orgDash     = pure <$> dash <* updatePositions '-'
     orgEllipses = pure <$> ellipses <* updatePositions '.'
 
@@ -931,7 +1019,7 @@ singleQuoted = try $ do
   singleQuoteStart
   updatePositions '\''
   withQuoteContext InSingleQuote $
-    fmap B.singleQuoted . trimInlinesF . mconcat <$>
+    fmap B.singleQuoted . trimInlinesF . mconcat <$!>
       many1Till inline (singleQuoteEnd <* updatePositions '\'')
 
 -- doubleQuoted will handle regular double-quoted sections, as well
@@ -941,7 +1029,7 @@ doubleQuoted :: PandocMonad m => OrgParser m (F Inlines)
 doubleQuoted = try $ do
   doubleQuoteStart
   updatePositions '"'
-  contents <- mconcat <$> many (try $ notFollowedBy doubleQuoteEnd >> inline)
+  contents <- mconcat <$!> many (try $ notFollowedBy doubleQuoteEnd >> inline)
   let doubleQuotedContent = withQuoteContext InDoubleQuote $ do
         doubleQuoteEnd
         updateLastForbiddenCharPos

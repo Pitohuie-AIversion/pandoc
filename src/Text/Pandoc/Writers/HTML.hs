@@ -35,7 +35,8 @@ import Control.Monad.State.Strict
 import Control.Monad ( liftM, when, foldM, unless )
 import Control.Monad.Trans ( MonadTrans(lift) )
 import Data.Char (ord, isSpace, isAscii)
-import Data.List (intercalate, intersperse, partition, delete, (\\), foldl')
+import Data.List (intercalate, intersperse, partition, delete, (\\))
+import qualified Data.List as L
 import Data.List.NonEmpty (NonEmpty((:|)))
 import Data.Containers.ListUtils (nubOrd)
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -47,8 +48,8 @@ import Network.URI (URI (..), parseURIReference, escapeURIString)
 import Text.Pandoc.URI (urlEncode)
 import Numeric (showHex)
 import Text.DocLayout (render, literal, Doc)
-import Text.Blaze.Internal (MarkupM (Empty), customLeaf, customParent)
-import Text.DocTemplates (FromContext (lookupContext), Context (..))
+import Text.Blaze.Internal (MarkupM (Append, Empty), customLeaf, customParent)
+import Text.DocTemplates (FromContext (lookupContext), Context (..), Val(..))
 import qualified Text.DocTemplates.Internal as DT
 import Text.Blaze.Html hiding (contents)
 import Text.Pandoc.Definition
@@ -72,6 +73,7 @@ import System.FilePath (takeBaseName)
 import Text.Blaze.Html.Renderer.Text (renderHtml)
 import qualified Text.Blaze.XHtml1.Transitional as H
 import qualified Text.Blaze.XHtml1.Transitional.Attributes as A
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Text.Pandoc.Class.PandocMonad (PandocMonad, report)
 import Text.Pandoc.Translations (Term(Abstract), translateTerm)
 import Text.Pandoc.Class.PandocPure (runPure)
@@ -101,6 +103,12 @@ data WriterState = WriterState
     , stCsl          :: Bool    -- ^ Has CSL references
     , stCslEntrySpacing :: Maybe Int  -- ^ CSL entry spacing
     , stBlockLevel   :: Int     -- ^ Current block depth, excluding section divs
+    , stWrapperAttr  :: Maybe Attr -- ^ Attributes from a "wrapper" div,
+                                   -- to be added to the block it wraps.
+                                   -- Visible only while rendering that
+                                   -- block, not its children; see
+                                   -- 'takeWrapperAttr'.
+    , stFinishBlock  :: Html -> Html -- ^ Applied to each finished block of the main text
     }
 
 defaultWriterState :: WriterState
@@ -118,26 +126,32 @@ defaultWriterState = WriterState {stNotes= [],
                                   stCodeBlockNum = 0,
                                   stCsl = False,
                                   stCslEntrySpacing = Nothing,
-                                  stBlockLevel = 0}
+                                  stBlockLevel = 0,
+                                  stWrapperAttr = Nothing,
+                                  stFinishBlock = id}
 
 -- Helpers to render HTML with the appropriate function.
 
 strToHtml :: Text -> Html
 strToHtml t
-    | T.any isSpecial t =
-       let !x = foldl' go mempty $ T.groupBy samegroup t
-        in x
+    | T.any isSpecial t = go t
     | otherwise = toHtml t
   where
-    samegroup c d = d == '\xFE0E' || not (isSpecial c || isSpecial d)
     isSpecial '\'' = True
     isSpecial '"' = True
     isSpecial c = needsVariationSelector c
-    go h "\'" = h <> preEscapedString "\'"
-    go h "\"" = h <> preEscapedString "\""
-    go h txt | T.length txt == 1 && T.all needsVariationSelector txt
-           = h <> preEscapedString (T.unpack txt <> "\xFE0E")
-    go h txt = h <> toHtml txt
+    go s =
+      let (plain, rest) = T.break isSpecial s
+          html = if T.null plain then mempty else toHtml plain
+      in  case T.uncons rest of
+            Nothing -> html
+            Just ('\'', rest') -> html <> preEscapedText "'" <> go rest'
+            Just ('"', rest')  -> html <> preEscapedText "\"" <> go rest'
+            Just (c, rest')
+              -- don't add a variation selector if one is already there:
+              | T.take 1 rest' == "\xFE0E" -> html <> toHtml c <> go rest'
+              | otherwise -> html <> preEscapedText (T.pack [c, '\xFE0E'])
+                                  <> go rest'
 
 -- See #5469: this prevents iOS from substituting emojis.
 needsVariationSelector :: Char -> Bool
@@ -149,8 +163,17 @@ needsVariationSelector _   = False
 nl :: Html
 nl = preEscapedString "\n"
 
+-- | True if the markup contains no content at all.  'mconcat' and
+-- '<>' on 'MarkupM' build 'Append' nodes without collapsing empty
+-- markup, so simply matching on 'Empty' is not enough.
+isEmptyMarkup :: MarkupM a -> Bool
+isEmptyMarkup (Empty _)    = True
+isEmptyMarkup (Append x y) = isEmptyMarkup x && isEmptyMarkup y
+isEmptyMarkup _            = False
+
 -- | Convert Pandoc document to Html 5 string.
 writeHtml5String :: PandocMonad m => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeHtml5String :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeHtml5String = writeHtmlString'
                       defaultWriterState{ stHtml5 = True }
 
@@ -160,6 +183,7 @@ writeHtml5 = writeHtml' defaultWriterState{ stHtml5 = True }
 
 -- | Convert Pandoc document to Html 4 string.
 writeHtml4String :: PandocMonad m => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeHtml4String :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeHtml4String opts = writeHtmlString'
                          defaultWriterState{ stHtml5 = False } opts .
                         ensureValidXmlIdentifiers
@@ -179,33 +203,40 @@ writeHtmlStringForEPUB version o = writeHtmlString'
                       o{ writerWrapText = WrapNone }
    -- we don't use ensureValidXmlIdentifiers here because we
    -- do that in the EPUB writer
+{-# SPECIALIZE writeHtmlStringForEPUB :: EPUBVersion -> WriterOptions -> Pandoc
+                                      -> PandocIO Text #-}
 
 -- | Convert Pandoc document to Reveal JS HTML slide show.
 writeRevealJs :: PandocMonad m
               => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeRevealJs :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeRevealJs = writeHtmlSlideShow' RevealJsSlides
 
 -- | Convert Pandoc document to S5 HTML slide show.
 writeS5 :: PandocMonad m
         => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeS5 :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeS5 opts = writeHtmlSlideShow' S5Slides opts .
                ensureValidXmlIdentifiers
 
 -- | Convert Pandoc document to Slidy HTML slide show.
 writeSlidy :: PandocMonad m
            => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeSlidy :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeSlidy opts = writeHtmlSlideShow' SlidySlides opts .
                   ensureValidXmlIdentifiers
 
 -- | Convert Pandoc document to Slideous HTML slide show.
 writeSlideous :: PandocMonad m
               => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeSlideous :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeSlideous opts = writeHtmlSlideShow' SlideousSlides opts .
                      ensureValidXmlIdentifiers
 
 -- | Convert Pandoc document to DZSlides HTML slide show.
 writeDZSlides :: PandocMonad m
               => WriterOptions -> Pandoc -> m Text
+{-# SPECIALIZE writeDZSlides :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeDZSlides opts = writeHtmlSlideShow' DZSlides opts
 
 writeHtmlSlideShow' :: PandocMonad m
@@ -227,18 +258,22 @@ renderHtml' = TL.toStrict . renderHtml
 writeHtmlString' :: PandocMonad m
                  => WriterState -> WriterOptions -> Pandoc -> m Text
 writeHtmlString' st opts d = do
-  (body, context) <- evalStateT (pandocToHtml opts d) st
   let colwidth = case writerWrapText opts of
                     WrapAuto -> Just (writerColumns opts)
                     _ -> Nothing
+  let toText = case (writerTemplate opts, colwidth) of
+                    (Nothing, Nothing) -> renderHtml' -- optimization, skip layout
+                    _ -> render colwidth . layoutMarkup
+  -- render each block as it is finished, so that neither the block
+  -- nor its markup need be kept
+  let finishBlock h = let !t = toText h in preEscapedText t
+  (body, context) <- evalStateT (pandocToHtml opts d)
+                       st{ stFinishBlock = finishBlock }
   (if writerPreferAscii opts
       then toEntities
       else id) <$>
     case writerTemplate opts of
-       Nothing -> return $
-         case colwidth of
-           Nothing -> renderHtml' body  -- optimization, skip layout
-           Just cols -> render (Just cols) $ layoutMarkup body
+       Nothing -> return $ toText body
        Just tpl -> do
          -- warn if empty lang
          when (isNothing (getField "lang" context :: Maybe Text) &&
@@ -285,7 +320,7 @@ pandocToHtml opts (Pandoc meta blocks) = do
               (fmap layoutMarkup . blockListToHtml opts)
               (fmap layoutMarkup . inlineListToHtml opts)
               meta
-  let stringifyHTML = escapeStringForXML . stringify
+  let stringifyHTML = escapeStringForXML . stringifyInlines
   let authsMeta = map (literal . stringifyHTML) $ docAuthors meta
   let dateMeta  = stringifyHTML $ docDate meta
   let descriptionMeta = literal $ escapeStringForXML $
@@ -300,7 +335,7 @@ pandocToHtml opts (Pandoc meta blocks) = do
   toc <- if writerTableOfContents opts && slideVariant /= S5Slides
             then fmap layoutMarkup <$> tableOfContents opts sects
             else return Nothing
-  blocks' <- blockListToHtml opts sects
+  blocks' <- flowToHtml opts sects
   notes <- do
     -- make the st private just to be safe, since we modify it right afterwards
     st <- get
@@ -313,11 +348,12 @@ pandocToHtml opts (Pandoc meta blocks) = do
   st <- get
   let html5 = stHtml5 st
   let thebody = blocks' >> notes
-  let math = layoutMarkup $ case writerHTMLMathMethod opts of
+  let math = layoutMarkup $ case writerMathMethod opts of
         MathJax url
           | slideVariant /= RevealJsSlides ->
           -- mathjax is handled via a special plugin in revealjs
-            H.script ! A.src (toValue $ toURI html5 url)
+            H.script ! A.defer mempty
+                    ! A.src (toValue $ toURI html5 url)
                     ! A.type_ "text/javascript"
                     $ case slideVariant of
                             SlideousSlides ->
@@ -350,7 +386,7 @@ pandocToHtml opts (Pandoc meta blocks) = do
             ]
           nl
           H.link ! A.rel "stylesheet" !
-            A.href (toValue $ toURI html5 url <> "katex.min.css")
+            A.href (toValue $ toURI html5 $ url <> "katex.min.css")
 
         _ -> mempty
   let mCss :: Maybe [Text] = lookupContext "css" metadata
@@ -377,12 +413,12 @@ pandocToHtml opts (Pandoc meta blocks) = do
                       then defField "math" math
                       else id) .
                   defField "abstract-title" abstractTitle .
-                  (case writerHTMLMathMethod opts of
+                  (case writerMathMethod opts of
                         MathJax u -> defField "mathjax" True .
                                      defField "mathjaxurl"
                                        (literal $ T.takeWhile (/='?') u)
                         _         -> defField "mathjax" False) .
-                  (case writerHTMLMathMethod opts of
+                  (case writerMathMethod opts of
                         PlainMath -> defField "displaymath-css" True
                         WebTeX _  -> defField "displaymath-css" True
                         _         -> id) .
@@ -431,7 +467,21 @@ pandocToHtml opts (Pandoc meta blocks) = do
                          defField "transitionSpeed" ("default" :: Doc Text) .
                          defField "backgroundTransition" ("fade" :: Doc Text) .
                          defField "viewDistance" ("3" :: Doc Text) .
-                         defField "mobileViewDistance" ("2" :: Doc Text)
+                         defField "mobileViewDistance" ("2" :: Doc Text) .
+                         (case (lookupContext "scrollProgress" metadata
+                                   :: Maybe (Val Text)) of
+                            Just (BoolVal False) -> id
+                            Just (BoolVal True) -> defField "scrollProgress" True
+                            _  -> defField "scrollProgressAuto" True) .
+                         defField "scrollActivationWidth" ("0" :: Doc Text) .
+                         defField "scrollSnap" ("mandatory" :: Doc Text) .
+                         defField "scrollLayout" ("full" :: Doc Text) .
+                         (case writerHighlightMethod opts of
+                            IdiomaticHighlighting
+                             | slideVariant == RevealJsSlides ->
+                              defField "highlight-js" True .
+                              defField "highlightjs-theme" ("monokai" :: Doc Text)
+                            _ -> id)
                       else id) .
                   defField "document-css" (isNothing mCss && slideVariant == NoSlides) .
                   defField "quotes" (stQuotes st) .
@@ -451,7 +501,7 @@ pandocToHtml opts (Pandoc meta blocks) = do
                   defField "slidy-url"
                     ("https://www.w3.org/Talks/Tools/Slidy2" :: Doc Text) .
                   defField "slideous-url" ("slideous" :: Doc Text) .
-                  defField "revealjs-url" ("https://unpkg.com/reveal.js@^5" :: Doc Text) $
+                  defField "revealjs-url" ("https://unpkg.com/reveal.js@^6" :: Doc Text) $
                   defField "s5-url" ("s5/default" :: Doc Text) .
                   defField "table-caption-below"
                      (writerTableCaptionPosition opts == CaptionBelow) .
@@ -466,31 +516,36 @@ prefixedId opts s =
     "" -> mempty
     _  -> A.id $ toValue $ writerIdentifierPrefix opts <> s
 
+-- | Render a list element with the given attributes, which are
+-- combined with any attributes from a wrapper div.
 toList :: PandocMonad m
        => (Html -> Html)
        -> WriterOptions
+       -> Attr
        -> [Html]
        -> StateT WriterState m Html
-toList listop opts items = do
+toList listop opts (ident, classes, kvs) items = do
     slideVariant <- gets stSlideVariant
-    return $
-      if writerIncremental opts
-         then if slideVariant /= RevealJsSlides
-                 then  listop (mconcat items) ! A.class_ "incremental"
-                 else listop $ mconcat $ map (! A.class_ "fragment") items
-         else listop $ mconcat items
+    let incremental = writerIncremental opts
+    let classes' = classes ++
+                   ["incremental" | incremental, slideVariant /= RevealJsSlides]
+    let items' = if incremental && slideVariant == RevealJsSlides
+                    then map (! A.class_ "fragment") items
+                    else items
+    attr <- addWrapperAttr (ident, classes', kvs)
+    addAttrs opts attr $ listop $ mconcat items'
 
 unordList :: PandocMonad m
-          => WriterOptions -> [Html] -> StateT WriterState m Html
-unordList opts = toList H.ul opts . toListItems
+          => WriterOptions -> Attr -> [Html] -> StateT WriterState m Html
+unordList opts attr = toList H.ul opts attr . toListItems
 
 ordList :: PandocMonad m
-        => WriterOptions -> [Html] -> StateT WriterState m Html
-ordList opts = toList H.ol opts . toListItems
+        => WriterOptions -> Attr -> [Html] -> StateT WriterState m Html
+ordList opts attr = toList H.ol opts attr . toListItems
 
 defList :: PandocMonad m
-        => WriterOptions -> [Html] -> StateT WriterState m Html
-defList opts items = toList H.dl opts (items ++ [nl])
+        => WriterOptions -> Attr -> [Html] -> StateT WriterState m Html
+defList opts attr items = toList H.dl opts attr (items ++ [nl])
 
 listItemToHtml :: PandocMonad m
                => WriterOptions -> [Block] -> StateT WriterState m Html
@@ -556,7 +611,7 @@ footnoteSection opts refLocation startCounter notes = do
   let container x
         | html5
         , epubVersion == Just EPUB3
-                = H5.section ! A.id (fromString idName)
+                = H5.section ! prefixedId opts (fromString idName)
                              ! A.class_ className
                              ! customAttribute "epub:type" "footnotes" $ x
         | html5
@@ -617,16 +672,24 @@ obfuscateLink opts attr (TL.toStrict . renderHtml -> txt) s = do
               (linkText, altText) =
                  if txt == T.drop 7 s' -- autolink
                     then ("e", name' <> " at " <> domain')
-                    else ("'" <> obfuscateString txt <> "'",
+                    else ("'" <>
+                          T.replace "</" "<\\/" (obfuscateMarkup txt) <> "'",
                           txt <> " (" <> name' <> " at " <> domain' <> ")")
-              (_, classNames, _) = attr
+              (ident, classNames, kvs) = attr
               classNamesStr = T.concat $ map (" "<>) classNames
+              otherAttrsStr = T.concat $
+                [ " id=\"" <>
+                  escapeJSAttrVal (writerIdentifierPrefix opts <> ident) <>
+                  "\"" | not (T.null ident) ] ++
+                [ " " <> k <> "=\"" <> escapeJSAttrVal v <> "\""
+                | (k, v) <- kvs ]
           in  case meth of
                 ReferenceObfuscation ->
-                     -- need to use preEscapedString or &'s are escaped to &amp; in URL
-                     return $
-                     preEscapedText $ "<a href=\"" <> obfuscateString s'
-                     <> "\" class=\"email\">" <> obfuscateString txt <> "</a>"
+                     -- preEscaped is needed or the &'s in the
+                     -- entity-obfuscated text are escaped to &amp;
+                     addAttrs opts (ident, "email":classNames, kvs) $
+                       H.a ! A.href (preEscapedToValue $ obfuscateString s')
+                           $ preEscapedText $ obfuscateMarkup txt
                 JavascriptObfuscation ->
                      return $
                      (H.script ! A.type_ "text/javascript" $
@@ -634,12 +697,12 @@ obfuscateLink opts attr (TL.toStrict . renderHtml -> txt) s = do
                      obfuscateString domain <> "';a='" <> at' <> "';n='" <>
                      obfuscateString name' <> "';e=n+a+h;\n" <>
                      "document.write('<a h'+'ref'+'=\"ma'+'ilto'+':'+e+'\" clas'+'s=\"em' + 'ail" <>
-                     classNamesStr <> "\">'+" <>
+                     classNamesStr <> "\"" <> otherAttrsStr <> ">'+" <>
                      linkText  <> "+'<\\/'+'a'+'>');\n// -->\n")) >>
-                     H.noscript (preEscapedText $ obfuscateString altText)
+                     H.noscript (preEscapedText $ obfuscateMarkup altText)
                 _ -> throwError $ PandocSomeError $ "Unknown obfuscation method: " <> tshow meth
         _ -> addAttrs opts attr $ H.a ! A.href (toValue $ toURI html5 s)
-                                      $ toHtml txt  -- malformed email
+                                      $ preEscapedText txt  -- malformed email
 
 -- | Obfuscate character as entity.
 obfuscateChar :: Char -> Text
@@ -651,6 +714,37 @@ obfuscateChar char =
 -- | Obfuscate string using entities.
 obfuscateString :: Text -> Text
 obfuscateString = T.concatMap obfuscateChar . fromEntities
+
+-- | Obfuscate the character data in a rendered HTML fragment,
+-- leaving the tags themselves intact.
+obfuscateMarkup :: Text -> Text
+obfuscateMarkup t
+  | T.null t = ""
+  | otherwise =
+      let (chars, rest)  = T.break (== '<') t
+          (tag, rest') = T.break (== '>') rest
+      in  obfuscateString chars <>
+          case T.uncons rest' of
+            Just ('>', rest'') -> tag <> ">" <> obfuscateMarkup rest''
+            _ -> tag  -- unterminated tag; emit as is
+
+-- | Escape text for an HTML attribute value that is embedded in a
+-- single-quoted JavaScript string literal (as used in
+-- 'JavascriptObfuscation').  Everything problematic is replaced
+-- with an entity, which the HTML parser decodes when the string is
+-- written to the document.
+escapeJSAttrVal :: Text -> Text
+escapeJSAttrVal = T.concatMap $ \c ->
+  case c of
+    '&'  -> "&amp;"
+    '<'  -> "&lt;"
+    '>'  -> "&gt;"
+    '"'  -> "&quot;"
+    '\'' -> "&#39;"
+    '\\' -> "&#92;"
+    '\n' -> "&#10;"
+    '\r' -> "&#13;"
+    _    -> T.singleton c
 
 -- | Create HTML tag with attributes.
 tagWithAttributes :: WriterOptions
@@ -669,7 +763,38 @@ tagWithAttributes opts html5 selfClosing tagname attr =
 
 addAttrs :: PandocMonad m
          => WriterOptions -> Attr -> Html -> StateT WriterState m Html
-addAttrs opts attr h = foldl' (!) h <$> attrsToHtml opts attr
+addAttrs opts attr h = L.foldl' (!) h <$> attrsToHtml opts attr
+
+-- | Retrieve and clear the attributes of a wrapper div around the
+-- block being rendered (see #12249).  Block types that add attributes
+-- of their own should use this (via 'addWrapperAttr') to avoid emitting
+-- duplicate attributes. Wrapper attributes that are not taken are added
+-- to the rendered block by the wrapper div.
+takeWrapperAttr :: PandocMonad m => StateT WriterState m (Maybe Attr)
+takeWrapperAttr = do
+  mbattr <- gets stWrapperAttr
+  modify $ \st -> st{ stWrapperAttr = Nothing }
+  return mbattr
+
+-- | Combine an attribute with any attributes from a wrapper div.
+-- Classes are concatenated and styles are combined; other duplicate
+-- keys will be dropped with a warning by 'attrsToHtml'.
+addWrapperAttr :: PandocMonad m => Attr -> StateT WriterState m Attr
+addWrapperAttr attr@(ident, classes, kvs) = do
+  mbattr <- takeWrapperAttr
+  return $ case mbattr of
+    Nothing -> attr
+    Just (ident', classes', kvs') ->
+      ( if T.null ident then ident' else ident
+      , classes ++ classes'
+      , case (lookup "style" kvs, lookup "style" kvs') of
+          (Just s1, Just s2) ->
+            [(k, if k == "style" then joinStyles s1 s2 else v) | (k,v) <- kvs]
+              ++ [(k,v) | (k,v) <- kvs', k /= "style"]
+          _ -> kvs ++ kvs' )
+ where
+  joinStyles s1 s2 = T.dropWhileEnd (\c -> c == ';' || isSpace c) s1
+                       <> "; " <> s2
 
 toAttrs :: PandocMonad m
         => [(Text, Text)] -> StateT WriterState m [Attribute]
@@ -687,7 +812,7 @@ toAttrs kvs = do
   addAttr html5 mbEpubVersion x y
     | T.null x = id  -- see #7546
     | html5
-      = if (x `Set.member` (html5Attributes <> rdfaAttributes)
+      = if (x `Set.member` html5AttrsPlusRdfa
             && x /= "label") -- #10048
              || T.any (== ':') x -- e.g. epub: namespace
              || "data-" `T.isPrefixOf` x
@@ -695,11 +820,18 @@ toAttrs kvs = do
            then (customAttribute (textTag x) (toValue y) :)
            else (customAttribute (textTag ("data-" <> x)) (toValue y) :)
     | mbEpubVersion == Just EPUB2
-    , not (x `Set.member` (html4Attributes <> rdfaAttributes) ||
+    , not (x `Set.member` html4AttrsPlusRdfa ||
       "xml:" `T.isPrefixOf` x)
       = id
     | otherwise
       = (customAttribute (textTag x) (toValue y) :)
+
+-- Top-level constants, so that the set unions are computed only once.
+html5AttrsPlusRdfa :: Set.Set Text
+html5AttrsPlusRdfa = html5Attributes <> rdfaAttributes
+
+html4AttrsPlusRdfa :: Set.Set Text
+html4AttrsPlusRdfa = html4Attributes <> rdfaAttributes
 
 attrsToHtml :: PandocMonad m
             => WriterOptions -> Attr -> StateT WriterState m [Attribute]
@@ -748,9 +880,9 @@ blockToHtmlInner opts (Para lst) = do
           inlineToHtml opts (Image attr txt (src, tit))
     _ -> do
       contents <- inlineListToHtml opts lst
-      case contents of
-        Empty _ | not (isEnabled Ext_empty_paragraphs opts) -> return mempty
-        _ -> return $ H.p contents
+      if isEmptyMarkup contents && not (isEnabled Ext_empty_paragraphs opts)
+         then return mempty
+         else return $ H.p contents
 blockToHtmlInner opts (LineBlock lns) = do
   htmlLines <- inlineListToHtml opts $ intercalate [LineBreak] lns
   return $ H.div ! A.class_ "line-block" $ htmlLines
@@ -780,17 +912,18 @@ blockToHtmlInner opts (Div (ident, "section":dclasses, dkvs)
   let inDiv' zs = RawBlock (Format "html") ("<div class=\""
                        <> fragmentClass <> "\">") :
                    (zs ++ [RawBlock (Format "html") "</div>"])
-  let breakOnPauses zs
-        | slide = case splitBy isPause zs of
+  let breakOnPauses zs = case splitBy isPause zs of
                            []   -> []
                            y:ys -> y ++ concatMap inDiv' ys
-        | otherwise = zs
+  let breakPauses = if slide
+                       then walk breakOnPauses
+                       else id  -- avoid a pointless traversal
   let (titleBlocks, innerSecs) =
         if titleSlide
            -- title slides have no content of their own
            then let (as, bs) = break isSec xs
-                in  (breakOnPauses as, bs)
-           else ([], breakOnPauses xs)
+                in  (breakPauses as, bs)
+           else ([], breakPauses xs)
   let secttag  = if html5
                     then H5.section
                     else H.div
@@ -798,7 +931,7 @@ blockToHtmlInner opts (Div (ident, "section":dclasses, dkvs)
   inSection <- gets stInSection
   innerContents <- do
     modify $ \st -> st{ stInSection = True }
-    res <- blockListToHtml opts innerSecs
+    res <- flowToHtml opts innerSecs
     modify $ \st -> st{ stInSection = inSection }
     notes <- gets stNotes
     let emitNotes = writerReferenceLocation opts == EndOfSection &&
@@ -852,8 +985,14 @@ blockToHtmlInner opts (Div (ident, "section":dclasses, dkvs)
 blockToHtmlInner opts (Div (ident, classes, kvs) [b])
   | Just "1" <- lookup "wrapper" kvs
     -- unwrap "wrapper" div, putting attr on child
-  = blockToHtmlInner opts b >>=
-      addAttrs opts (ident, classes, [(k,v) | (k,v) <- kvs, k /= "wrapper"])
+  = do
+    -- combine with attributes of an enclosing wrapper, if any
+    attr <- addWrapperAttr
+              (ident, classes, [(k,v) | (k,v) <- kvs, k /= "wrapper"])
+    modify $ \st -> st{ stWrapperAttr = Just attr }
+    h <- blockToHtmlInner opts b
+    -- add any attributes the child didn't take itself
+    takeWrapperAttr >>= maybe (return h) (\a -> addAttrs opts a h)
 blockToHtmlInner opts (Div attr@(ident, classes, kvs') bs) = do
   html5 <- gets stHtml5
   slideVariant <- gets stSlideVariant
@@ -885,8 +1024,6 @@ blockToHtmlInner opts (Div attr@(ident, classes, kvs') bs) = do
       classes' = case slideVariant of
         NoSlides -> classes
         _ -> filter (\k -> k /= "incremental" && k /= "nonincremental") classes
-  let paraToPlain (Para ils) = Plain ils
-      paraToPlain x          = x
   let bs' = if "csl-entry" `elem` classes'
                then walk paraToPlain bs
                else bs
@@ -894,7 +1031,7 @@ blockToHtmlInner opts (Div attr@(ident, classes, kvs') bs) = do
                  then -- we don't use blockListToHtml because it inserts
                       -- a newline between the column divs, which throws
                       -- off widths! see #4028
-                      mconcat <$> mapM (blockToHtml opts) bs'
+                      mconcat <$> mapM (blockToHtml opts') bs'
                  else blockListToHtml opts' bs'
   let contents' = nl >> contents >> nl
   let (divtag, classes'') = if html5 && "section" `elem` classes'
@@ -922,7 +1059,7 @@ blockToHtmlInner opts (RawBlock f str) = do
   if ishtml
      then return $ preEscapedText str
      else if (f == Format "latex" || f == Format "tex") &&
-             allowsMathEnvironments (writerHTMLMathMethod opts) &&
+             allowsMathEnvironments (writerMathMethod opts) &&
              isMathEnvironment str
              then do
                modify (\st -> st {stMath = True})
@@ -935,6 +1072,7 @@ blockToHtmlInner _ HorizontalRule = do
   return $ if html5 then H5.hr else H.hr
 blockToHtmlInner opts (CodeBlock (id',classes,keyvals) rawCode) = do
   html5 <- gets stHtml5
+  slideVariant <- gets stSlideVariant
   id'' <- if T.null id'
              then do
                modify $ \st -> st{ stCodeBlockNum = stCodeBlockNum st + 1 }
@@ -952,23 +1090,37 @@ blockToHtmlInner opts (CodeBlock (id',classes,keyvals) rawCode) = do
       adjCode  = if tolhs
                     then T.unlines . map ("> " <>) . T.lines $ rawCode
                     else rawCode
-      highlighted = highlight (writerSyntaxMap opts)
-                      (if html5 then formatHtmlBlock else formatHtml4Block)
-                      (id'',classes',keyvals) adjCode
-      hlCode   = case writerHighlightMethod opts of
-                   Skylighting _ -> highlighted
-                   DefaultHighlighting -> highlighted
-                   _ -> Left ""
-  case hlCode of
-         Left msg -> do
-           unless (T.null msg) $
-             report $ CouldNotHighlight msg
-           addAttrs opts (id',classes,keyvals)
-             $ H.pre $ H.code $ toHtml adjCode
-         Right h -> modify (\st -> st{ stHighlighting = True }) >>
-                    -- we set writerIdentifierPrefix to "" since id'' already
-                    -- includes it:
-                    addAttrs opts{writerIdentifierPrefix = ""} (id'',[],keyvals) h
+      isIdiomaticRevealJs = slideVariant == RevealJsSlides &&
+                            writerHighlightMethod opts == IdiomaticHighlighting
+  if isIdiomaticRevealJs
+     then do
+       -- For idiomatic reveal.js highlighting, put attributes on <code>
+       -- with language- prefix, and let highlight.js do the highlighting.
+       modify (\st -> st{ stHighlighting = True })
+       let (langClasses, otherClasses) = case classes' of
+             (lang:rest) -> (["language-" <> lang], rest)
+             []          -> ([], [])
+           codeAttrs = (id', langClasses ++ otherClasses, keyvals)
+       codeTag <- addAttrs opts codeAttrs $ H.code $ toHtml adjCode
+       return $ H.pre codeTag
+     else do
+       let highlighted = highlight (writerSyntaxMap opts)
+                           (if html5 then formatHtmlBlock else formatHtml4Block)
+                           (id'',classes',keyvals) adjCode
+           hlCode   = case writerHighlightMethod opts of
+                        Skylighting _ -> highlighted
+                        DefaultHighlighting -> highlighted
+                        _ -> Left ""
+       case hlCode of
+              Left msg -> do
+                unless (T.null msg) $
+                  report $ CouldNotHighlight msg
+                addAttrs opts (id',classes,keyvals)
+                  $ H.pre $ H.code $ toHtml adjCode
+              Right h -> modify (\st -> st{ stHighlighting = True }) >>
+                         -- we set writerIdentifierPrefix to "" since id'' already
+                         -- includes it:
+                         addAttrs opts{writerIdentifierPrefix = ""} (id'',[],keyvals) h
 blockToHtmlInner opts (BlockQuote blocks) = do
   -- in S5, treat list in blockquote specially
   -- if default is incremental, make it nonincremental;
@@ -1017,31 +1169,28 @@ blockToHtmlInner opts (Header level (ident,classes,kvs) lst) = do
               _ -> H.p  contents'
 blockToHtmlInner opts (BulletList lst) = do
   contents <- mapM (listItemToHtml opts) lst
-  (if isJust (mapM toTaskListItem lst) then (! A.class_ "task-list") else id) <$>
-    unordList opts contents
+  unordList opts ("", ["task-list" | isJust (mapM toTaskListItem lst)], [])
+    contents
 blockToHtmlInner opts (OrderedList (startnum, numstyle, _) lst) = do
   contents <- mapM (listItemToHtml opts) lst
   html5 <- gets stHtml5
   let numstyle' = case numstyle of
                        Example -> "decimal"
                        _       -> camelCaseToHyphenated $ tshow numstyle
-  let attribs = [A.start $ toValue startnum | startnum /= 1] ++
-                [A.class_ "example" | numstyle == Example] ++
-                (if numstyle /= DefaultStyle
-                   then if html5
-                           then [A.type_ $
-                                 case numstyle of
-                                      Decimal    -> "1"
-                                      LowerAlpha -> "a"
-                                      UpperAlpha -> "A"
-                                      LowerRoman -> "i"
-                                      UpperRoman -> "I"
-                                      _          -> "1"]
-                           else [A.style $ toValue $ "list-style-type: " <>
-                                   numstyle']
-                   else [])
-  l <- ordList opts contents
-  return $ foldl' (!) l attribs
+  let kvs = [("start", tshow startnum) | startnum /= 1] ++
+            (if numstyle /= DefaultStyle
+               then if html5
+                       then [("type",
+                              case numstyle of
+                                   Decimal    -> "1"
+                                   LowerAlpha -> "a"
+                                   UpperAlpha -> "A"
+                                   LowerRoman -> "i"
+                                   UpperRoman -> "I"
+                                   _          -> "1")]
+                       else [("style", "list-style-type: " <> numstyle')]
+               else [])
+  ordList opts ("", ["example" | numstyle == Example], kvs) contents
 blockToHtmlInner opts (DefinitionList lst) = do
   contents <- mapM (\(term, defs) ->
                   do term' <- liftM H.dt $ inlineListToHtml opts term
@@ -1049,7 +1198,7 @@ blockToHtmlInner opts (DefinitionList lst) = do
                                     blockListToHtml opts) defs
                      return $ mconcat $ nl : term' : nl :
                                         intersperse (nl) defs') lst
-  defList opts contents
+  defList opts nullAttr contents
 blockToHtmlInner opts (Table attr caption colspecs thead tbody tfoot) =
   tableToHtml opts (Ann.toTable attr caption colspecs thead tbody tfoot)
 blockToHtmlInner opts (Figure attrs (Caption _ captBody)  body) = do
@@ -1079,7 +1228,7 @@ blockToHtmlInner opts (Figure attrs (Caption _ captBody)  body) = do
     else foldl (!) H.div (A.class_ "float" : figAttrs) innards
  where
   captionIsAlt capt [Plain [Image (_, _, kv) desc _]] =
-    let alt = fromMaybe (stringify desc) $ lookup "alt" kv
+    let alt = fromMaybe (stringifyInlines desc) $ lookup "alt" kv
     in stringify capt == alt
   captionIsAlt _ _ = False
 
@@ -1094,7 +1243,14 @@ blockToHtml opts block = do
   let increaseLevel = not isSection
   when increaseLevel $
     modify (\st -> st{ stBlockLevel = stBlockLevel st + 1 })
+  -- Wrapper attributes apply only to the wrapped block itself,
+  -- which is rendered with blockToHtmlInner, not to blocks nested
+  -- inside it, which are rendered by this function. So we hide them
+  -- here and restore them afterwards.
+  wrapperAttr <- gets stWrapperAttr
+  modify (\st -> st{ stWrapperAttr = Nothing })
   doc <- blockToHtmlInner opts block
+  modify (\st -> st{ stWrapperAttr = wrapperAttr })
   st <- get
   let emitNotes =
         writerReferenceLocation opts == EndOfBlock && stBlockLevel st == 1
@@ -1128,17 +1284,16 @@ tableToHtml opts (Ann.Table attr caption colspecs thead tbodies tfoot) = do
   bodies <- intersperse (nl) <$> mapM (tableBodyToHtml opts) tbodies
   foot' <- tableFootToHtml opts tfoot
   let (ident,classes,kvs) = attr
-  -- When widths of columns are < 100%, we need to set width for the whole
-  -- table, or some browsers give us skinny columns with lots of space
-  -- between:
-  let colWidth = \case
-        ColWidth d -> d
-        ColWidthDefault -> 0
-  let totalWidth = sum . map (colWidth . snd) $ colspecs
+  -- When all column widths are specified and add up to less than 100%,
+  -- set the width of the whole table to avoid skinny columns with lots
+  -- of space between them in some browsers.
+  let widths = map snd colspecs
+      totalWidth = sum [w | ColWidth w <- widths]
   let attr' = case lookup "style" kvs of
-                Nothing | totalWidth < 1 && totalWidth > 0
+                Nothing | ColWidthDefault `notElem` widths
+                        , totalWidth < 1 && totalWidth > 0
                   -> (ident,classes, ("style","width:" <>
-                         T.pack (show (round (totalWidth * 100) :: Int))
+                         T.pack (show (truncate (totalWidth * 100) :: Int))
                          <> "%;"):kvs)
                 _ -> attr
   addAttrs opts attr' $ H.table $ do
@@ -1347,10 +1502,25 @@ toListItem item = nl *> H.li item
 blockListToHtml :: PandocMonad m
                 => WriterOptions -> [Block] -> StateT WriterState m Html
 blockListToHtml opts lst =
-  mconcat . intersperse (nl) . filter nonempty
+  mconcat . intersperse (nl) . filter (not . isEmptyMarkup)
     <$> mapM (blockToHtml opts) lst
-  where nonempty (Empty _) = False
-        nonempty _         = True
+
+-- | Like 'blockListToHtml', but for the main text: applies
+-- 'stFinishBlock' to each block.
+flowToHtml :: PandocMonad m
+           => WriterOptions -> [Block] -> StateT WriterState m Html
+flowToHtml opts lst =
+  mconcat . intersperse (nl) . filter (not . isEmptyMarkup)
+    <$> mapM go lst
+ where
+  go b = do
+    h <- blockToHtml opts b
+    finish <- gets stFinishBlock
+    return $! case b of
+      Div (_, "section":_, _) _ -> h  -- its blocks are finished already
+      RawBlock _ _ -> h
+      _ | isEmptyMarkup h -> h
+        | otherwise -> finish h
 
 -- | Convert list of Pandoc inline elements to HTML.
 inlineListToHtml :: PandocMonad m => WriterOptions -> [Inline] -> StateT WriterState m Html
@@ -1408,7 +1578,7 @@ inlineToHtml opts inline = do
                                = Just (t . H.u, cs)
                              | otherwise
                                = Just (t, c:cs)
-                            spanLikeTags = foldl' go Nothing
+                            spanLikeTags = L.foldl' go Nothing
                         in case spanLikeTags classes of
                             Just (tag, cs) -> do
                               h <- inlineListToHtml opts ils
@@ -1489,7 +1659,7 @@ inlineToHtml opts inline = do
       modify (\st -> st {stMath = True})
       let mathClass = toValue $ ("math " :: Text) <>
                       if t == InlineMath then "inline" else "display"
-      case writerHTMLMathMethod opts of
+      case writerMathMethod opts of
            WebTeX url -> do
               let imtag = if html5 then H5.img else H.img
               let str' = T.strip str
@@ -1534,7 +1704,7 @@ inlineToHtml opts inline = do
          then return $ preEscapedText str
          else do
            let istex = f == Format "latex" || f == Format "tex"
-           let mm = writerHTMLMathMethod opts
+           let mm = writerMathMethod opts
            case istex of
              True
                | allowsMathEnvironments mm && isMathEnvironment str
@@ -1548,6 +1718,9 @@ inlineToHtml opts inline = do
              _ -> do report $ InlineNotRendered inline
                      return mempty
     (Link attr txt (s,_)) | "mailto:" `T.isPrefixOf` s -> do
+                        -- We need to remove links from link text, because an
+                        -- <a> element is not allowed inside another <a>
+                        -- element.
                         linkText <- inlineListToHtml opts (removeLinks txt)
                         obfuscateLink opts attr linkText s
     (Link (ident,classes,kvs) txt (s,tit)) -> do
@@ -1567,7 +1740,7 @@ inlineToHtml opts inline = do
                                     else link' ! A.title (toValue tit)
     (Image attr@(_, _, attrList) txt (s, tit)) -> do
                         epubVersion <- gets stEPUBVersion
-                        let alternate = stringify txt
+                        let alternate = stringifyInlines txt
                         slideVariant <- gets stSlideVariant
                         let isReveal = slideVariant == RevealJsSlides
                         attrs <- imgAttrsToHtml opts attr
@@ -1602,7 +1775,7 @@ inlineToHtml opts inline = do
                               Just "audio" -> mediaTag H5.audio "Audio"
                               Just _       -> (H5.embed, [])
                               _            -> imageTag
-                        return $ foldl' (!) tag $ attributes ++ specAttrs
+                        return $ L.foldl' (!) tag $ attributes ++ specAttrs
                         -- note:  null title included, as in Markdown.pl
     (Note contents) -> do
                         notes <- gets stNotes
@@ -1680,14 +1853,16 @@ blockListToNote opts ref blocks = do
       let kvs = [("role","doc-backlink") | html5]
       let backlink = Link ("",["footnote-back"],kvs)
                         [Str ref] ("#" <> "fnref" <> ref,"")
-      let blocks' =
-           case blocks of
-             (Para ils : rest) ->
-                Para (backlink : Str "." : Space : ils) : rest
-             (Plain ils : rest) ->
-                Plain (backlink : Str "." : Space : ils) : rest
-             _ -> Para [backlink , Str "."] : blocks
-      contents <- blockListToHtml opts blocks'
+      let addBacklinkInlines bs
+             | epubv == EPUB3 = bs
+             | otherwise =
+                 case bs of
+                   (Para ils : rest) ->
+                     Para (backlink : Str "." : Space : ils) : rest
+                   (Plain ils : rest) ->
+                     Plain (backlink : Str "." : Space : ils) : rest
+                   _ -> Para [backlink , Str "."] : blocks
+      contents <- blockListToHtml opts (addBacklinkInlines blocks)
       let noteItem = (if epubv == EPUB3
                          then H5.aside ! customAttribute "epub:type" "footnote" ! customAttribute "role" "doc-footnote"
                          else H.div) ! prefixedId opts ("fn" <> ref)
@@ -1737,14 +1912,14 @@ isMathEnvironment s = "\\begin{" `T.isPrefixOf` s &&
                      , "Vmatrix"
                      , "vmatrix" ]
 
-allowsMathEnvironments :: HTMLMathMethod -> Bool
+allowsMathEnvironments :: MathMethod -> Bool
 allowsMathEnvironments (MathJax _) = True
 allowsMathEnvironments (KaTeX _)   = True
 allowsMathEnvironments MathML      = True
 allowsMathEnvironments (WebTeX _)  = True
 allowsMathEnvironments _           = False
 
-allowsRef :: HTMLMathMethod -> Bool
+allowsRef :: MathMethod -> Bool
 allowsRef (MathJax _) = True
 allowsRef _           = False
 
@@ -1752,30 +1927,31 @@ allowsRef _           = False
 intrinsicEventsHTML4 :: [Text]
 intrinsicEventsHTML4 =
   [ "onclick", "ondblclick", "onmousedown", "onmouseup", "onmouseover"
-  , "onmouseout", "onmouseout", "onkeypress", "onkeydown", "onkeyup"]
+  , "onmousemove", "onmouseout", "onkeypress", "onkeydown", "onkeyup"]
 
 
 -- | Check to see if Format is valid HTML
 isRawHtml :: PandocMonad m => Format -> StateT WriterState m Bool
 isRawHtml f = do
   html5 <- gets stHtml5
+  epubVersion <- gets stEPUBVersion
   return $ f == Format "html" ||
            ((html5 && f == Format "html5") || f == Format "html4") ||
+           isEpubFormat epubVersion f ||
            isSlideVariant f
+
+-- | Check to see if Format matches with an EPUB variant
+isEpubFormat :: Maybe EPUBVersion -> Format -> Bool
+isEpubFormat Nothing _ = False
+isEpubFormat (Just EPUB2) f =
+  f == Format "epub" || f == Format "epub2"
+isEpubFormat (Just EPUB3) f =
+  f == Format "epub" || f == Format "epub3"
 
 -- | Check to see if Format matches with an HTML slide variant
 isSlideVariant :: Format -> Bool
 isSlideVariant f = f `elem` [Format "s5", Format "slidy", Format "slideous",
                              Format "dzslides", Format "revealjs"]
-
-
--- We need to remove links from link text, because an <a> element is
--- not allowed inside another <a> element.
-removeLinks :: [Inline] -> [Inline]
-removeLinks = walk go
- where
-  go (Link attr ils _) = Span attr ils
-  go x = x
 
 toURI :: Bool -> Text -> Text
 toURI isHtml5 t = if isHtml5 then t else escapeURI t

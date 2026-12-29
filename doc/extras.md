@@ -22,6 +22,8 @@ complete list, see the [Pandoc Extras wiki page](https://github.com/jgm/pandoc/w
 
   - [pandoc-mode](http://joostkremers.github.io/pandoc-mode) for Emacs
   - [vim-pandoc](https://github.com/vim-pandoc) for Vim
+  - [Panache](https://panache.bz/) is a language server, formatter, and linter
+    for Pandoc markdown.
 
 ### CLI wrappers
 
@@ -110,4 +112,9 @@ repository](https://github.com/pandoc/lua-filters).)
   - [Panda](http://christophe.delord.free.fr/panda/) provides
     conditionals, code file inclusion, string expansion,
     and diagrams from code blocks.
+
+### Logo
+
+Here is a logo designed by pandoc contributor Albert Krewinkel:
+<https://github.com/tarleb/pandoc-logo>.
 

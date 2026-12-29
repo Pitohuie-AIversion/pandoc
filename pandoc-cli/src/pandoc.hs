@@ -1,5 +1,7 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TemplateHaskell #-}
+
 {- |
    Module      : Main
    Copyright   : Copyright (C) 2006-2024 John MacFarlane
@@ -17,16 +19,18 @@ import qualified Control.Exception as E
 import System.Environment (getArgs, getProgName)
 import Text.Pandoc.App ( convertWithOpts, defaultOpts, options
                        , parseOptionsFromArgs, handleOptInfo, versionInfo )
-import Text.Pandoc.Error (handleError)
+import Text.Pandoc.Error (handleError, PandocError(..))
 import Data.Monoid (Any(..))
 import PandocCLI.Lua
 import PandocCLI.Server
 import Text.Pandoc.Scripting (ScriptingEngine(..))
 import qualified Data.Text as T
-
 #ifdef NIGHTLY
 import qualified Language.Haskell.TH as TH
 import Data.Time
+#endif
+#ifdef INCLUDE_WASM
+import PandocWasm()
 #endif
 
 #ifdef NIGHTLY
@@ -40,7 +44,9 @@ versionSuffix = ""
 #endif
 
 main :: IO ()
-main = E.handle (handleError . Left) $ do
+main = E.handle (handleError . Left) $
+       E.handle (\(e :: E.IOException) ->
+                 handleError (Left (PandocIOError mempty e))) $ do
   prg <- getProgName
   rawArgs <- getArgs
   let hasVersion = getAny $ foldMap

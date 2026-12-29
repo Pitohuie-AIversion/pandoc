@@ -61,6 +61,7 @@ module Text.Pandoc.Writers
     , writeMuse
     , writeNative
     , writeODT
+    , writeFODT
     , writeOPML
     , writeOpenDocument
     , writeOrg
@@ -75,10 +76,18 @@ module Text.Pandoc.Writers
     , writeTEI
     , writeTexinfo
     , writeTextile
+    , writeTxt2Tags
     , writeTypst
     , writeXML
     , writeXWiki
     , writeZimWiki
+    , writeVimdoc
+    , writeBBCode
+    , writeBBCodeSteam
+    , writeBBCodeFluxBB
+    , writeBBCodePhpBB
+    , writeBBCodeHubzilla
+    , writeBBCodeXenforo
     , getWriter
     ) where
 
@@ -128,10 +137,20 @@ import Text.Pandoc.Writers.RTF
 import Text.Pandoc.Writers.TEI
 import Text.Pandoc.Writers.Texinfo
 import Text.Pandoc.Writers.Textile
+import Text.Pandoc.Writers.Txt2Tags
 import Text.Pandoc.Writers.Typst
 import Text.Pandoc.Writers.XML
 import Text.Pandoc.Writers.XWiki
 import Text.Pandoc.Writers.ZimWiki
+import Text.Pandoc.Writers.Vimdoc
+import Text.Pandoc.Writers.BBCode (
+  writeBBCode,
+  writeBBCodeFluxBB,
+  writeBBCodeHubzilla,
+  writeBBCodePhpBB,
+  writeBBCodeSteam,
+  writeBBCodeXenforo,
+ )
 
 data Writer m = TextWriter (WriterOptions -> Pandoc -> m Text)
               | ByteStringWriter (WriterOptions -> Pandoc -> m BL.ByteString)
@@ -143,6 +162,7 @@ writers = [
   ,("json"         , TextWriter writeJSON)
   ,("docx"         , ByteStringWriter writeDocx)
   ,("odt"          , ByteStringWriter writeODT)
+  ,("fodt"         , TextWriter writeFODT)
   ,("pptx"         , ByteStringWriter writePowerpoint)
   ,("epub"         , ByteStringWriter writeEPUB3)
   ,("epub2"        , ByteStringWriter writeEPUB2)
@@ -186,6 +206,7 @@ writers = [
   ,("xwiki"        , TextWriter writeXWiki)
   ,("zimwiki"      , TextWriter writeZimWiki)
   ,("textile"      , TextWriter writeTextile)
+  ,("t2t"          , TextWriter writeTxt2Tags)
   ,("typst"        , TextWriter writeTypst)
   ,("rtf"          , TextWriter writeRTF)
   ,("org"          , TextWriter writeOrg)
@@ -206,10 +227,18 @@ writers = [
   ,("djot"         , TextWriter writeDjot)
   ,("ansi"         , TextWriter writeANSI)
   ,("xml"          , TextWriter writeXML)
+  ,("vimdoc"       , TextWriter writeVimdoc)
+  ,("bbcode"       , TextWriter writeBBCode)
+  ,("bbcode_steam" , TextWriter writeBBCodeSteam)
+  ,("bbcode_phpbb" , TextWriter writeBBCodePhpBB)
+  ,("bbcode_fluxbb", TextWriter writeBBCodeFluxBB)
+  ,("bbcode_hubzilla" , TextWriter writeBBCodeHubzilla)
+  ,("bbcode_xenforo" , TextWriter writeBBCodeXenforo)
   ]
 
 -- | Retrieve writer, extensions based on formatSpec (format+extensions).
 getWriter :: PandocMonad m => Format.FlavoredFormat -> m (Writer m, Extensions)
+{-# SPECIALIZE getWriter :: Format.FlavoredFormat -> PandocIO (Writer PandocIO, Extensions) #-}
 getWriter flvrd = do
   let writerName = Format.formatName flvrd
   case lookup writerName writers of

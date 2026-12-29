@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fspecialise-aggressively #-}
 {-# LANGUAGE OverloadedStrings     #-}
 {-# LANGUAGE PatternGuards         #-}
 {-# LANGUAGE ScopedTypeVariables   #-}
@@ -38,7 +39,7 @@ import Skylighting (defaultSyntaxMap)
 import System.FilePath (addExtension, replaceExtension, takeExtension)
 import Text.Collate.Lang (renderLang)
 import Text.Pandoc.Builder as B
-import Text.Pandoc.Class (PandocPure, PandocMonad (..), getResourcePath,
+import Text.Pandoc.Class (PandocIO, PandocPure, PandocMonad (..), getResourcePath,
                           readFileFromDirs, report,
                           setResourcePath, getZonedTime)
 import Data.Time (ZonedTime(..), LocalTime(..), showGregorian)
@@ -73,7 +74,7 @@ import Text.Pandoc.Readers.LaTeX.Inline (acronymCommands, refCommands,
                                          listingsLanguage)
 import Text.Pandoc.Shared
 import Text.Pandoc.Walk
-import Data.List.NonEmpty (nonEmpty)
+import Data.List.NonEmpty (nonEmpty, NonEmpty((:|)))
 
 -- for debugging:
 -- import Text.Pandoc.Extensions (getDefaultExtensions)
@@ -85,13 +86,24 @@ readLaTeX :: (PandocMonad m, ToSources a)
           => ReaderOptions -- ^ Reader options
           -> a             -- ^ Input to parse
           -> m Pandoc
+{-# SPECIALIZE readLaTeX :: ToSources a => ReaderOptions -> a -> PandocIO Pandoc #-}
 readLaTeX opts ltx = do
   let sources = toSources ltx
-  parsed <- runParserT parseLaTeX def{ sOptions = opts } "source"
+  parsed <- flip runEnvT latexEnv $
+               runParserT parseLaTeX def{ sOptions = opts } "source"
                (TokStream False (tokenizeSources sources))
   case parsed of
     Right result -> return result
     Left e       -> throwError $ fromParsecError sources e
+
+-- | The command dispatch tables, built once per parse and shared
+-- through the reader environment (see 'LaTeXEnv').
+latexEnv :: PandocMonad m => LaTeXEnv m
+latexEnv = LaTeXEnv
+  { envInlineCommands = inlineCommands
+  , envBlockCommands  = blockCommands
+  , envEnvironments   = environments
+  }
 
 parseLaTeX :: PandocMonad m => LP m Pandoc
 parseLaTeX = do
@@ -110,6 +122,7 @@ parseLaTeX = do
        (if bottomLevel < 1
            then walk (adjustHeaders (1 - bottomLevel))
            else id) $
+       walk (resolveFootnoteMarks (sFootnoteTexts st)) $
        walk (resolveRefs (sLabels st)) doc'
   return $ Pandoc meta bs'
 
@@ -123,6 +136,20 @@ resolveRefs labels x@(Link (ident,classes,kvs) _ _) =
                Nothing  -> x
         _ -> x
 resolveRefs _ x = x
+
+-- | Resolve footnote marks (\footnotemark) to actual notes using
+-- the footnote texts collected from \footnotetext commands.
+-- Marks inside the resolved note texts are resolved too (each text
+-- is used at most once, so this terminates).
+resolveFootnoteMarks :: M.Map Text Blocks -> Inline -> Inline
+resolveFootnoteMarks fnTexts (Span (_, classes, kvs) _)
+  | "footnote-mark" `elem` classes
+  , Just key <- lookup "note-key" kvs
+  = case M.lookup key fnTexts of
+      Just contents -> Note $ walk (resolveFootnoteMarks (M.delete key fnTexts))
+                            $ toList contents
+      Nothing       -> Str ""  -- No matching footnotetext found
+resolveFootnoteMarks _ x = x
 
 
 -- testParser :: LP PandocIO a -> Text -> IO a
@@ -143,16 +170,28 @@ rawLaTeXBlock = do
   lookAhead (try (char '\\' >> letter))
   toks <- getInputTokens
   snd <$> (
-          rawLaTeXParser toks
-             (macroDef (const mempty) <|>
+          rawLaTeXParser latexEnv toks
+             (makeAtLetterSection <|>
+              macroDef (const mempty) <|>
               do choice (map controlSeq
                    ["include", "input", "subfile", "usepackage"])
                  skipMany opt
                  braced
                  return mempty) blocks
-      <|> rawLaTeXParser toks
-           (environment <|> blockCommand)
+      <|> rawLaTeXParser latexEnv toks
+           (void (environment <|> blockCommand))
            (mconcat <$> many (block <|> beginOrEndCommand)))
+
+makeAtLetterSection :: PandocMonad m => LP m ()
+makeAtLetterSection = try $ do
+  controlSeq "makeatletter"
+  void $ manyTill
+    (   whitespace
+    <|> newlineTok
+    <|> macroDef (const ())
+    <|> void environment
+    <|> void blockCommand
+    ) (controlSeq "makeatother")
 
 -- See #4667 for motivation; sometimes people write macros
 -- that just evaluate to a begin or end command, which blockCommand
@@ -174,11 +213,10 @@ rawLaTeXInline = do
   lookAhead (try (char '\\' >> letter))
   toks <- getInputTokens
   raw <- snd <$>
-          (   rawLaTeXParser toks
+          (   rawLaTeXParser latexEnv toks
               (mempty <$ (controlSeq "input" >> skipMany rawopt >> braced))
               inlines
-          <|> rawLaTeXParser toks (inlineEnvironment <|> inlineCommand')
-              inlines
+          <|> rawLaTeXParser latexEnv toks (void inline) inlines
           )
   finalbraces <- mconcat <$> many (try (string "{}")) -- see #5439
   return $ raw <> T.pack finalbraces
@@ -187,7 +225,8 @@ inlineCommand :: PandocMonad m => ParsecT Sources ParserState m Inlines
 inlineCommand = do
   lookAhead (try (char '\\' >> letter))
   toks <- getInputTokens
-  fst <$> rawLaTeXParser toks (inlineEnvironment <|> inlineCommand')
+  fst <$> rawLaTeXParser latexEnv toks
+          (void (inlineEnvironment <|> inlineCommand'))
           inlines
 
 -- inline elements:
@@ -302,6 +341,7 @@ inlineCommand' :: PandocMonad m => LP m Inlines
 inlineCommand' = try $ do
   Tok _ (CtrlSeq name) cmd <- anyControlSeq
   guard $ name /= "begin" && name /= "end" && name /= "and"
+  guard $ not (isGroupDelimiter name)
   star <- if T.all isAlphaNum name
              then option "" ("*" <$ symbol '*' <* sp)
              else pure ""
@@ -313,25 +353,103 @@ inlineCommand' = try $ do
        rawcommand <- getRawCommand name (cmd <> star)
        (guardEnabled Ext_raw_tex >> return (rawInline "latex" rawcommand))
          <|> ignore rawcommand
-  lookupListDefault raw names inlineCommands
+  commandMap <- envInlineCommands <$> askEnv
+  lookupListDefault raw names commandMap
+
+-- | Skip the arguments of a plain TeX font setup command, or keep the
+-- command as raw LaTeX if @raw_tex@ is enabled.
+fontSetup :: PandocMonad m => Text -> LP m () -> LP m Inlines
+fontSetup name args = do
+  (_, toks) <- withRaw args
+  parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
+  return $ if parseRaw
+              then rawInline "latex" ("\\" <> name <> untokenize toks)
+              else mempty
+
+-- | Parse the rest of a font declaration, @\\font\\name=file@, which
+-- may be followed by @at@ a size or @scaled@ a factor.
+fontDeclaration :: PandocMonad m => LP m ()
+fontDeclaration = do
+  sp
+  void anyControlSeq
+  sp
+  void $ optional (symbol '=')
+  sp
+  skipMany1 (satisfyTok isFileNameTok)
+  void $ optional $ try $ do
+    sp
+    Tok _ Word keyword <- satisfyTok isWordTok
+    guard $ keyword == "at" || keyword == "scaled"
+    sp
+    magnification <|> skipMany1 (satisfyTok isSizeTok)
+ where
+  isFileNameTok (Tok _ toktype t) =
+    toktype == Word ||
+    (toktype == Symbol && t /= "{" && t /= "}" && t /= "\\")
+  isSizeTok (Tok _ toktype t) =
+    toktype == Word || (toktype == Symbol && t == ".")
+  magnification =
+    (controlSeq "magstep" *> sp *> void (satisfyTok isWordTok))
+    <|> void (controlSeq "magstephalf")
+
+-- | Parse the rest of a math family assignment such as
+-- @\\textfont\\Bbbfam=\\tenBbb@ or @\\scriptfont1=\\seveni@.
+familyFont :: PandocMonad m => LP m ()
+familyFont = do
+  sp
+  void anyControlSeq <|> void (satisfyTok isWordTok)
+  sp
+  void $ optional (symbol '=')
+  sp
+  void anyControlSeq
+-- | Fail on a rule as wide as the line, such as
+-- @\\noindent\\rule{\\linewidth}{0.4pt}@, so that the paragraph ends
+-- there and the block parser makes it a horizontal rule.
+notLineWidthRule :: PandocMonad m => LP m ()
+notLineWidthRule = do
+  width <- lookAhead (skipopts *> braced)
+  guard $ not (any isLineLength width)
+ where
+  isLineLength (Tok _ (CtrlSeq n) _) =
+    n `elem` ["linewidth", "textwidth", "columnwidth", "hsize"]
+  isLineLength _ = False
 
 tok :: PandocMonad m => LP m Inlines
 tok = tokWith inline
 
 unescapeURL :: Text -> Text
-unescapeURL = T.concat . go . T.splitOn "\\"
-  where
-    isEscapable c = T.any (== c) "#$%&~_^\\{}"
-    go (x:xs) = x : map unescapeInterior xs
-    go []     = []
-    unescapeInterior t
-      | Just (c, _) <- T.uncons t
-      , isEscapable c = t
-      | otherwise = "\\" <> t
+unescapeURL t =
+  let (xs, ys) = T.break (== '\\') t
+  in case T.uncons ys of
+       Nothing -> xs
+       Just (_, rest) ->
+         case T.uncons rest of
+           Just (c, rest')
+             | isEscapable c -> xs <> T.cons c (unescapeURL rest')
+           _ -> xs <> "\\" <> unescapeURL rest
+  where isEscapable c = T.any (== c) "#$%&~_^\\{}"
+
+-- | Text font commands such as @\\textit@, with the formatting of
+-- their contents.
+textFontCommands :: [(Text, Inlines -> Inlines)]
+textFontCommands =
+  [ ("emph", emph)
+  , ("textit", emph)
+  , ("textsl", emph)
+  , ("textsc", smallcaps)
+  , ("textsf", spanWith ("",["sans-serif"],[]))
+  , ("textmd", spanWith ("",["medium"],[]))
+  , ("textrm", spanWith ("",["roman"],[]))
+  , ("textup", spanWith ("",["upright"],[]))
+  , ("textbf", strong)
+  , ("textnormal", spanWith ("",["nodecor"],[]))
+  ]
 
 inlineCommands :: PandocMonad m => M.Map Text (LP m Inlines)
 inlineCommands = M.unions
   [ accentCommands tok
+  , M.fromList [ (name, mempty <$ messageArgs n)
+               | (name, n) <- messageCommands ]
   , miscCommands
   , citationCommands inline
   , siunitxCommands tok
@@ -351,25 +469,39 @@ inlineCommands = M.unions
     res <- p
     updateState (\s -> s{ sLigatures = oldLigatures })
     pure res
-  rest = M.fromList
-    [ ("emph", extractSpaces emph <$> tok)
-    , ("textit", extractSpaces emph <$> tok)
-    , ("textsl", extractSpaces emph <$> tok)
-    , ("textsc", extractSpaces smallcaps <$> tok)
-    , ("textsf", extractSpaces (spanWith ("",["sans-serif"],[])) <$> tok)
-    , ("textmd", extractSpaces (spanWith ("",["medium"],[])) <$> tok)
-    , ("textrm", extractSpaces (spanWith ("",["roman"],[])) <$> tok)
-    , ("textup", extractSpaces (spanWith ("",["upright"],[])) <$> tok)
-    , ("texttt", formatCode nullAttr <$> disableLigatures tok)
+  rest = M.fromList $
+    [ (name, extractSpaces f <$> tok) | (name, f) <- textFontCommands ] ++
+    [ ("texttt", formatCode nullAttr <$> disableLigatures tok)
     , ("alert", skipopts >> spanWith ("",["alert"],[]) <$> tok) -- beamer
     , ("textsuperscript", extractSpaces superscript <$> tok)
     , ("textsubscript", extractSpaces subscript <$> tok)
-    , ("textbf", extractSpaces strong <$> tok)
-    , ("textnormal", extractSpaces (spanWith ("",["nodecor"],[])) <$> tok)
     , ("underline", underline <$> tok)
     , ("mbox", rawInlineOr "mbox" $ processHBox <$> tok)
     , ("hbox", rawInlineOr "hbox" $ processHBox <$> tok)
-    , ("vbox", rawInlineOr "vbox" tok)
+    , ("vbox", rawInlineOr "vbox" vboxInlines)
+    , ("vrule", rawInlineOr "vrule" (mempty <$ ruleSpecs))
+    -- plain TeX font setup, which produces no output
+    , ("font", fontSetup "font" fontDeclaration)
+    , ("newfam", fontSetup "newfam" (void (sp *> anyControlSeq)))
+    , ("textfont", fontSetup "textfont" familyFont)
+    , ("scriptfont", fontSetup "scriptfont" familyFont)
+    , ("scriptscriptfont", fontSetup "scriptscriptfont" familyFont)
+    , ("strut", pure mempty)
+    -- \rule and \centerline are block commands at the start of a
+    -- paragraph, but they can also occur in inline contexts, e.g. a
+    -- colored \rule as a legend swatch in a caption:
+    , ("rule", notLineWidthRule *>
+               rawInlineOr "rule" (mempty <$ (skipopts *> tok *> tok)))
+    , ("centerline", trimInlines <$> (skipopts *> tok))
+    -- graphicx and adjustbox boxes: keep the contents
+    , ("resizebox", rawInlineOr "resizebox" $ boxArg *> boxArg *> boxContents)
+    , ("resizebox*", rawInlineOr "resizebox*" $
+        boxArg *> boxArg *> boxContents)
+    , ("scalebox", rawInlineOr "scalebox" $ boxArg *> skipopts *> boxContents)
+    , ("rotatebox", rawInlineOr "rotatebox" $
+        skipopts *> boxArg *> boxContents)
+    , ("reflectbox", rawInlineOr "reflectbox" boxContents)
+    , ("adjustbox", rawInlineOr "adjustbox" $ boxArg *> boxContents)
     , ("lettrine", rawInlineOr "lettrine" lettrine)
     , ("(", withMathMode
         (mathInline . untokenize <$> manyTill anyTok (controlSeq ")")))
@@ -383,21 +515,32 @@ inlineCommands = M.unions
     , ("sl", extractSpaces emph <$> inlines)
     , ("bf", extractSpaces strong <$> inlines)
     , ("tt", formatCode nullAttr <$> inlines)
+    , ("ttfamily", extractSpaces (formatCode nullAttr) <$> inlines)
     , ("rm", inlines)
     , ("itshape", extractSpaces emph <$> inlines)
     , ("slshape", extractSpaces emph <$> inlines)
     , ("scshape", extractSpaces smallcaps <$> inlines)
     , ("bfseries", extractSpaces strong <$> inlines)
-    , ("MakeUppercase", makeUppercase <$> tok)
-    , ("MakeTextUppercase", makeUppercase <$> tok) -- textcase
-    , ("uppercase", makeUppercase <$> tok)
-    , ("MakeLowercase", makeLowercase <$> tok)
-    , ("MakeTextLowercase", makeLowercase <$> tok)
-    , ("lowercase", makeLowercase <$> tok)
+    , ("MakeUppercase", caseTransform "upper" T.toUpper)
+    , ("MakeTextUppercase", caseTransform "upper" T.toUpper) -- textcase
+    , ("uppercase", caseTransform "upper" T.toUpper)
+    , ("MakeLowercase", caseTransform "lower" T.toLower)
+    , ("MakeTextLowercase", caseTransform "lower" T.toLower)
+    , ("lowercase", caseTransform "lower" T.toLower)
+    , ("MakeTitlecase", makeTitlecaseCommand)
+    , ("NoCaseChange", spanWith ("",["nocasechange"],[]) <$> tok)
+    , ("CaseSwitch", tok <* tok <* tok <* tok)
     , ("thanks", skipopts >> note <$> grouped block)
     , ("footnote", skipopts >> footnote)
+    , ("footnotemark", footnotemark)
+    , ("footnotetext", footnotetext)
+    , ("pandocfootnotemark", pandocfootnotemark)
+    , ("pandocfootnotetext", pandocfootnotetext)
     , ("newline", pure B.linebreak)
-    , ("linebreak", pure B.linebreak)
+    -- xparse argument markers, in case they leak into the document:
+    , ("NoValue", pure (B.str "-NoValue-"))
+    , ("BooleanTrue", pure mempty)
+    , ("BooleanFalse", pure mempty)
     , ("passthrough", fixPassthroughEscapes <$> tok)
     -- \passthrough macro used by latex writer
                            -- for listings
@@ -412,6 +555,8 @@ inlineCommands = M.unions
     , ("url", (\url -> linkWith ("",["uri"],[]) url "" (str url))
                         . unescapeURL . untokenize <$> bracedUrl)
     , ("nolinkurl", code . unescapeURL . untokenize <$> bracedUrl)
+    -- url
+    , ("path", code . unescapeURL . untokenize <$> bracedUrl)
     , ("href", do url <- bracedUrl
                   sp
                   link (unescapeURL $ untokenize url) "" <$> tok)
@@ -426,13 +571,13 @@ inlineCommands = M.unions
     , ("textcolor", coloredInline "color")
     , ("colorbox", coloredInline "background-color")
     -- etoolbox
-    , ("ifstrequal", ifstrequal)
     , ("newtoggle", braced >>= newToggle)
     , ("toggletrue", braced >>= setToggle True)
     , ("togglefalse", braced >>= setToggle False)
     , ("iftoggle", try $ ifToggle >> inline)
     -- include
     , ("input", rawInlineOr "input" $ include "input")
+    , ("expandableinput", rawInlineOr "expandableinput" $ include "input")
     -- soul package
     , ("st", extractSpaces strikeout <$> tok)
     , ("ul", underline <$> tok)
@@ -444,6 +589,22 @@ inlineCommands = M.unions
     , ("ifdim", ifdim)
     -- generally only used in \date
     , ("today", today)
+    -- this is used internally by pandoc but the definition is too complicated
+    -- for pandoc to handle (see #11140):
+    , ("pandocbounded", tok)
+    -- LaTeX3 constants
+    , ("c_ampersand_str", pure (str "&"))
+    , ("c_atsign_str", pure (str "@"))
+    , ("c_backslash_str", pure (str "\\"))
+    , ("c_left_brace_str", pure (str "{"))
+    , ("c_right_brace_str", pure (str "}"))
+    , ("c_circumflex_str", pure (str "^"))
+    , ("c_colon_str", pure (str ":"))
+    , ("c_dollar_str", pure (str "$"))
+    , ("c_hash_str", pure (str "#"))
+    , ("c_percent_str", pure (str "%"))
+    , ("c_tilde_str", pure (str "~"))
+    , ("c_underscore_str", pure (str "_"))
     ]
 
 bracedFilename :: PandocMonad m => LP m Text
@@ -464,6 +625,79 @@ footnote = do
   updateState $ \st -> st{ sLastNoteNum = sLastNoteNum st + 1 }
   contents <- grouped block >>= walkM resolveNoteLabel
   return $ note contents
+
+-- | Parse \footnotemark[n]. If n is not given, increment the counter.
+-- Returns a span marker that will be resolved to a Note later.
+footnotemark :: PandocMonad m => LP m Inlines
+footnotemark = do
+  mbNum <- optionalFootnoteNum
+  noteNum <- case mbNum of
+    Just n  -> return n
+    Nothing -> do
+      updateState $ \st -> st{ sLastNoteNum = sLastNoteNum st + 1 }
+      sLastNoteNum <$> getState
+  return $ footnoteMarkSpan (tshow noteNum)
+
+-- | Parse \footnotetext[n]{text}. If n is not given, use current counter.
+-- Stores the text in state to be resolved later.
+footnotetext :: PandocMonad m => LP m Inlines
+footnotetext = do
+  mbNum <- optionalFootnoteNum
+  noteNum <- case mbNum of
+    Just n  -> return n
+    Nothing -> sLastNoteNum <$> getState
+  storeFootnoteText (tshow noteNum)
+
+-- | Parse \pandocfootnotemark{id}, which is produced by the LaTeX writer
+-- for notes in tables, captions, etc. It is paired with
+-- \pandocfootnotetext{id}{text}.
+pandocfootnotemark :: PandocMonad m => LP m Inlines
+pandocfootnotemark = do
+  key <- untokenize <$> braced
+  updateState $ \st -> st{ sLastNoteNum = sLastNoteNum st + 1 }
+  return $ footnoteMarkSpan ("pandoc:" <> key)
+
+-- | Parse \pandocfootnotetext{id}{text}.
+pandocfootnotetext :: PandocMonad m => LP m Inlines
+pandocfootnotetext = do
+  key <- untokenize <$> braced
+  storeFootnoteText ("pandoc:" <> key)
+
+-- | A placeholder for a footnote mark, to be resolved later
+-- (see 'resolveFootnoteMarks').
+footnoteMarkSpan :: Text -> Inlines
+footnoteMarkSpan key = B.spanWith ("", ["footnote-mark"], [("note-key", key)]) mempty
+
+storeFootnoteText :: PandocMonad m => Text -> LP m Inlines
+storeFootnoteText key = do
+  contents <- grouped block >>= walkM resolveNoteLabel
+  updateState $ \st -> st{
+    sFootnoteTexts = M.insert key contents (sFootnoteTexts st) }
+  return mempty
+
+-- | Parse \addtocounter{ctr}{n}. Adjustments to the footnote counter
+-- are tracked, so that \footnotetext gets the right number;
+-- otherwise the command is treated as raw LaTeX.
+addtocounter :: PandocMonad m => LP m Blocks
+addtocounter = do
+  (ctrAndNum, toks) <- withRaw $ (,) <$> (untokenize <$> braced)
+                                     <*> (untokenize <$> braced)
+  case ctrAndNum of
+    ("footnote", num) | Just n <- safeRead (T.strip num) -> do
+      updateState $ \st -> st{ sLastNoteNum = sLastNoteNum st + n }
+      return mempty
+    _ -> do
+      let raw = "\\addtocounter" <> untokenize toks
+      (guardEnabled Ext_raw_tex >> return (rawBlock "latex" raw))
+        <|> ignore raw
+
+-- | Parse optional footnote number argument [n]
+optionalFootnoteNum :: PandocMonad m => LP m (Maybe Int)
+optionalFootnoteNum = option Nothing $ do
+  t <- bracketedToks
+  case reads (T.unpack $ untokenize t) of
+    [(n, "")] -> return $ Just n
+    _         -> return Nothing
 
 resolveNoteLabel :: PandocMonad m => Inline -> LP m Inline
 resolveNoteLabel (Span (_,cls,kvs) _)
@@ -487,15 +721,97 @@ ifdim = do
   contents <- manyTill anyTok (controlSeq "fi")
   return $ rawInline "latex" $ "\\ifdim" <> untokenize contents <> "\\fi"
 
-makeUppercase :: Inlines -> Inlines
-makeUppercase = fromList . walk (alterStr T.toUpper) . toList
+-- | Parse the argument of a case-changing command (\MakeUppercase,
+-- \MakeLowercase) and apply the case transformation, honoring
+-- exclusions declared with \Declare*caseExclusions.
+caseTransform :: PandocMonad m => Text -> (Text -> Text) -> LP m Inlines
+caseTransform kind f = do
+  void $ option [] keyvals -- locale options, ignored
+  excl <- M.findWithDefault Set.empty kind . sCaseExclusions <$> getState
+  caseTransformWith excl f <$> tok
 
-makeLowercase :: Inlines -> Inlines
-makeLowercase = fromList . walk (alterStr T.toLower) . toList
+-- | Apply a case transformation to text, leaving math, code and
+-- citations untouched, unwrapping (and skipping) \NoCaseChange
+-- content, and skipping excluded words.
+caseTransformWith :: Set.Set Text -> (Text -> Text) -> Inlines -> Inlines
+caseTransformWith excl f = fromList . go . toList
+  where
+    go = concatMap goInline
+    goInline (Span ("",["nocasechange"],[]) ils) = ils
+    goInline (Str t)
+      | t `Set.member` excl = [Str t]
+      | otherwise = [Str (f t)]
+    goInline (Emph ils) = [Emph (go ils)]
+    goInline (Strong ils) = [Strong (go ils)]
+    goInline (Underline ils) = [Underline (go ils)]
+    goInline (Strikeout ils) = [Strikeout (go ils)]
+    goInline (Superscript ils) = [Superscript (go ils)]
+    goInline (Subscript ils) = [Subscript (go ils)]
+    goInline (SmallCaps ils) = [SmallCaps (go ils)]
+    goInline (Quoted qt ils) = [Quoted qt (go ils)]
+    goInline (Span attr ils) = [Span attr (go ils)]
+    goInline (Link attr ils target) = [Link attr (go ils) target]
+    goInline x = [x] -- Math, Code, Cite, Space, etc.
 
-alterStr :: (Text -> Text) -> Inline -> Inline
-alterStr f (Str xs) = Str (f xs)
-alterStr _ x = x
+-- | Parse the arguments of \MakeTitlecase, supporting the
+-- @words=all@ option and title-case exclusions.
+makeTitlecaseCommand :: PandocMonad m => LP m Inlines
+makeTitlecaseCommand = do
+  options <- option [] keyvals
+  excl <- M.findWithDefault Set.empty "title" . sCaseExclusions <$> getState
+  (if lookup "words" options == Just "all"
+      then makeTitlecaseAll excl
+      else makeTitlecase) <$> tok
+
+-- | Titlecase the first letter of each word (\MakeTitlecase with
+-- @words=all@), skipping excluded words.
+makeTitlecaseAll :: Set.Set Text -> Inlines -> Inlines
+makeTitlecaseAll excl = fromList . go . toList
+  where
+    go [] = []
+    go xs =
+      let (w, rest) = break isSep xs
+          (seps, rest') = span isSep rest
+       in tcWord w ++ seps ++ go rest'
+    isSep Space = True
+    isSep SoftBreak = True
+    isSep LineBreak = True
+    isSep _ = False
+    tcWord w
+      | stringify w `Set.member` excl = w
+      | otherwise = toList (makeTitlecase (fromList w))
+
+-- | Handle \DeclareUppercaseExclusions and friends: store a
+-- comma-separated list of words excluded from case changing.
+declareCaseExclusions :: PandocMonad m => Text -> LP m Blocks
+declareCaseExclusions kind = do
+  ws <- map T.strip . T.splitOn "," . untokenize <$> braced
+  updateState $ \st -> st{ sCaseExclusions =
+      M.insertWith Set.union kind (Set.fromList ws) (sCaseExclusions st) }
+  return mempty
+
+-- | Uppercase the first character of the first string (LaTeX3
+-- \MakeTitlecase, which title-cases only the first word by default).
+makeTitlecase :: Inlines -> Inlines
+makeTitlecase = fromList . snd . go . toList
+  where
+    go :: [Inline] -> (Bool, [Inline])
+    go (x : xs) =
+      case goInline x of
+        (True, x')  -> (True, x' : xs)
+        (False, x') -> (x' :) <$> go xs
+    go [] = (False, [])
+    goInline (Str t) | not (T.null t) =
+      (True, Str (T.toTitle (T.take 1 t) <> T.drop 1 t))
+    goInline (Emph ils) = Emph <$> go ils
+    goInline (Strong ils) = Strong <$> go ils
+    goInline (Underline ils) = Underline <$> go ils
+    goInline (SmallCaps ils) = SmallCaps <$> go ils
+    goInline (Span attr ils) = Span attr <$> go ils
+    goInline (Link attr ils target) =
+      (\ils' -> Link attr ils' target) <$> go ils
+    goInline (Quoted qt ils) = Quoted qt <$> go ils
+    goInline x = (False, x)
 
 fixPassthroughEscapes :: Inlines -> Inlines
 fixPassthroughEscapes = walk go
@@ -515,7 +831,7 @@ hyperlink = try $ do
 
 hyperref :: PandocMonad m => LP m Inlines
 hyperref = try $ do
-  url <- (("#" <>) . untokenize <$> try (sp *> bracketedToks <* sp))
+  url <- (("#" <>) . untokenize <$> try (bracketedToks <* sp))
        <|> untokenize <$> (bracedUrl <* bracedUrl <* bracedUrl)
   link url "" <$> tok
 
@@ -530,7 +846,7 @@ hypertargetBlock = try $ do
 hypertargetInline :: PandocMonad m => LP m Inlines
 hypertargetInline = try $ do
   ref <- untokenize <$> braced
-  ils <- grouped inline
+  ils <- tok
   return $ spanWith (ref, [], []) ils
 
 newToggle :: (Monoid a, PandocMonad m) => [Tok] -> LP m a
@@ -563,18 +879,6 @@ ifToggle = do
                   report $ UndefinedToggle name' pos
   return ()
 
-ifstrequal :: (PandocMonad m, Monoid a) => LP m a
-ifstrequal = do
-  str1 <- tok
-  str2 <- tok
-  ifequal <- withVerbatimMode braced
-  ifnotequal <- withVerbatimMode braced
-  TokStream _ ts <- getInput
-  if str1 == str2
-     then setInput $ TokStream False (ifequal ++ ts)
-     else setInput $ TokStream False (ifnotequal ++ ts)
-  return mempty
-
 coloredInline :: PandocMonad m => Text -> LP m Inlines
 coloredInline stylename = do
   skipopts
@@ -589,6 +893,12 @@ processHBox = walk convert
     convert LineBreak = Str ""
     convert x         = x
 
+-- | The contents of a @\\vbox@ read as inlines.  A rule drawn in it
+-- with @\\hrule@, as in a box drawn as an end-of-proof mark, is
+-- skipped.
+vboxInlines :: PandocMonad m => LP m Inlines
+vboxInlines = tokWith (inline <|> (mempty <$ (controlSeq "hrule" *> ruleSpecs)))
+
 isBlockCommand :: Text -> Bool
 isBlockCommand s =
   s `M.member` (blockCommands :: M.Map Text (LP PandocPure Blocks))
@@ -599,7 +909,7 @@ treatAsBlock = Set.fromList
    [ "special", "pdfannot", "pdfstringdef"
    , "bibliographystyle"
    , "maketitle", "makeindex", "makeglossary"
-   , "addcontentsline", "addtocontents", "addtocounter"
+   , "addcontentsline", "addtocontents"
       -- \ignore{} is used conventionally in literate haskell for definitions
       -- that are to be processed by the compiler but not printed.
    , "ignore"
@@ -629,6 +939,7 @@ treatAsInline = Set.fromList
   , "newpage"
   , "clearpage"
   , "pagebreak"
+  , "markboth", "markright", "markleft"
   ]
 
 lookupListDefault :: (Ord k) => v -> [k] -> M.Map k v -> v
@@ -656,13 +967,16 @@ inline = do
                 -> eatOneToken *>
                     option (str "-") (symbol '-' *>
                       option (str "–") (str "—" <$ symbol '-'))
-        "'"     -> eatOneToken *>
-                    option (str "’") (str  "”" <$ (guard ligatures *> symbol '\''))
+        "'" | ligatures
+                -> eatOneToken *>
+                    option (str "’") (str "”" <$ symbol '\'')
+            | otherwise
+                -> symbolAsString
         "~"     -> str "\160" <$ eatOneToken
         "`" | ligatures
                 -> doubleQuote <|> singleQuote <|> (str "‘" <$ symbol '`')
             | otherwise
-                -> str "‘" <$ symbol '`'
+                -> symbolAsString
         "\"" | ligatures
                 -> doubleQuote <|> singleQuote <|> symbolAsString
         "“"     -> doubleQuote <|> symbolAsString
@@ -691,14 +1005,11 @@ inlines = mconcat <$> many inline
 
 opt :: PandocMonad m => LP m Inlines
 opt = do
-  toks <- try (sp *> bracketedToks <* sp)
-  -- now parse the toks as inlines
-  st <- getState
-  parsed <- runParserT (mconcat <$> many inline) st "bracketed option"
-              (TokStream False toks)
-  case parsed of
-    Right result -> return result
-    Left e       -> throwError $ fromParsecError (toSources toks) e
+  toks <- try (bracketedToks <* sp)
+  -- now parse the toks as inlines; parseFromToks preserves any
+  -- state changes (e.g. macro definitions), since an optional
+  -- argument is not a TeX group
+  parseFromToks (mconcat <$> many inline) toks
 
 -- block elements:
 
@@ -708,7 +1019,9 @@ preamble = mconcat <$> many preambleBlock
                      <|> macroDef (rawBlock "latex")
                      <|> filecontents
                      <|> (mempty <$ blockCommand)
-                     <|> (mempty <$ braced)
+                     -- a group left open runs on into the document,
+                     -- so its opening brace is skipped like any token
+                     <|> (mempty <$ try braced)
                      <|> (do notFollowedBy (begin_ "document")
                              anyTok
                              return mempty)
@@ -716,7 +1029,7 @@ preamble = mconcat <$> many preambleBlock
 rule :: PandocMonad m => LP m Blocks
 rule = do
   skipopts
-  width <- T.takeWhile (\c -> isDigit c || c == '.') . stringify <$> tok
+  width <- T.takeWhile (\c -> isDigit c || c == '.') . stringifyInlines <$> tok
   _thickness <- tok
   -- 0-width rules are used to fix spacing issues:
   case safeRead width of
@@ -825,12 +1138,18 @@ insertIncluded f = do
   setInput $ contents <> ts
 
 authors :: PandocMonad m => LP m ()
-authors = try $ do
+authors = andList "author"
+
+-- | A group whose parts, separated by @\\and@, are added to the
+-- metadata field as a list.
+andList :: PandocMonad m => Text -> LP m ()
+andList field = try $ do
   bgroup
-  let oneAuthor = blocksToInlines' . B.toList . mconcat <$> many1 block
-  auths <- sepBy oneAuthor (controlSeq "and")
+  let onePart = blocksToInlines' . B.toList . mconcat <$>
+                  many1 (notFollowedBy (controlSeq "and") *> block)
+  parts <- sepBy onePart (controlSeq "and")
   egroup
-  addMeta "author" (map trimInlines auths)
+  addMeta field (map trimInlines parts)
 
 looseItem :: PandocMonad m => LP m Blocks
 looseItem = do
@@ -851,7 +1170,7 @@ section (ident, classes, kvs) lvl = do
   contents <- grouped inline
   lab <- option ident $
           try (spaces >> controlSeq "label"
-               >> spaces >> untokenize <$> braced)
+               >> skipopts >> spaces >> untokenize <$> braced)
   when (lvl == 0) $
     updateState $ \st -> st{ sHasChapters = True }
   unless ("unnumbered" `elem` classes) $ do
@@ -866,10 +1185,66 @@ section (ident, classes, kvs) lvl = do
   attr' <- registerHeader (lab, classes, kvs) contents
   return $ headerWith attr' lvl contents
 
+-- | \begingroup, \endgroup, \bgroup and \egroup are handled by
+-- 'grouped' (see 'bgroup' and 'egroup'), so they must not be skipped
+-- as unknown commands: otherwise a skipped \begingroup or \bgroup
+-- leaves its \endgroup or \egroup to close an enclosing group.
+-- (Environments defined with \newenvironment are wrapped in
+-- \bgroup ... \egroup.)
+isGroupDelimiter :: Text -> Bool
+isGroupDelimiter name = isGroupOpener name || isGroupCloser name
+
+isGroupOpener :: Text -> Bool
+isGroupOpener name = name == "begingroup" || name == "bgroup"
+
+isGroupCloser :: Text -> Bool
+isGroupCloser name = name == "endgroup" || name == "egroup"
+
+-- | Fail if the next token is a \begingroup or \bgroup with no
+-- matching \endgroup or \egroup in the rest of the input.  Without
+-- this check, 'grouped' would parse the rest of the document once for
+-- every unclosed group, and again for each one nested in it.
+-- Since the rest of the input has not been macro-expanded yet, the
+-- \begin{name} and \end{name} of an environment defined with
+-- \newenvironment (which expand to a \bgroup and an \egroup) count as
+-- group delimiters too.
+closedGroupAhead :: PandocMonad m => LP m ()
+closedGroupAhead = do
+  TokStream _ toks <- getInput
+  (macros :| _) <- sMacros <$> getState
+  let isMacroEnv name = M.member name macros &&
+                        M.member ("end" <> name) macros
+  let closes :: Int -> [Tok] -> Bool
+      closes 0 _  = True
+      closes _ [] = False
+      closes n (Tok _ (CtrlSeq name) _ : ts)
+        | isGroupOpener name = closes (n + 1) ts
+        | isGroupCloser name = closes (n - 1) ts
+      closes n (Tok _ (CtrlSeq "begin") _ : Tok _ Symbol "{" :
+                  Tok _ Word name : Tok _ Symbol "}" : ts)
+        | isMacroEnv name = closes (n + 1) ts
+      closes n (Tok _ (CtrlSeq "end") _ : Tok _ Symbol "{" :
+                  Tok _ Word name : Tok _ Symbol "}" : ts)
+        | isMacroEnv name = closes (n - 1) ts
+      closes n (_ : ts) = closes n ts
+  case toks of
+    Tok _ (CtrlSeq name) _ : rest
+      | isGroupOpener name -> guard $ closes 1 rest
+    _                      -> pure ()
+
+-- | Skip a group delimiter that 'grouped' could not pair, as TeX
+-- would report an error but go on.
+unmatchedGroupDelimiter :: PandocMonad m => LP m Blocks
+unmatchedGroupDelimiter = mempty <$ satisfyTok isDelim
+ where
+  isDelim (Tok _ (CtrlSeq name) _) = isGroupDelimiter name
+  isDelim _                        = False
+
 blockCommand :: PandocMonad m => LP m Blocks
 blockCommand = try $ do
   Tok _ (CtrlSeq name) txt <- anyControlSeq
-  guard $ name /= "begin" && name /= "end" && name /= "and"
+  guard $ name /= "begin" && name /= "end"
+  guard $ not (isGroupDelimiter name)
   star <- option "" ("*" <$ symbol '*' <* sp)
   let name' = name <> star
   let names = nubOrd [name', name]
@@ -897,7 +1272,8 @@ blockCommand = try $ do
         lookAhead $ blankline <|> startCommand
         return $ curr <> mconcat rest
   let raw = rawDefiniteBlock <|> rawMaybeBlock
-  lookupListDefault raw names blockCommands
+  commandMap <- envBlockCommands <$> askEnv
+  lookupListDefault raw names commandMap
 
 closing :: PandocMonad m => LP m Blocks
 closing = do
@@ -917,27 +1293,143 @@ parbox :: PandocMonad m => LP m Blocks
 parbox = try $ do
   skipopts
   braced -- size
+  blockGroup
+
+-- | A group read as blocks, as the contents of a box.  @\\@ in it is a
+-- line break even inside a table cell (see #5711).
+blockGroup :: PandocMonad m => LP m Blocks
+blockGroup = do
   oldInTableCell <- sInTableCell <$> getState
-  -- see #5711
   updateState $ \st -> st{ sInTableCell = False }
   res <- grouped block
   updateState $ \st -> st{ sInTableCell = oldInTableCell }
   return res
 
+-- | The contents of a box such as an @\\hbox@, @\\mbox@ or
+-- @\\centerline@ that cannot be read as inlines, such as a
+-- @\\parbox@ or a table, read as blocks.  Contents that can be
+-- read as inlines, and any box with @raw_tex@, are left to the inline
+-- command.
+hboxBlocks :: PandocMonad m => LP m Blocks
+hboxBlocks = try $ do
+  parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
+  guard $ not parseRaw
+  notFollowedBy (void tok)
+  blockGroup
+
+-- | The contents of a text font command such as @\\textit@ that
+-- cannot be read as inlines, such as a list, read as blocks with the
+-- formatting applied to their text.
+fontBlocks :: PandocMonad m => (Inlines -> Inlines) -> LP m Blocks
+fontBlocks f = walk format <$> hboxBlocks
+  where
+    format (Para ils) = Para $ toList $ f $ fromList ils
+    format (Plain ils) = Plain $ toList $ f $ fromList ils
+    format b = b
+
+-- | A package's definition command, such as @\\newcolumntype@, which
+-- produces no output.  With @raw_tex@ it is kept as raw LaTeX.
+packageDefinition :: PandocMonad m => Text -> LP m () -> LP m Blocks
+packageDefinition name args = do
+  (_, toks) <- withRaw args
+  parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
+  return $ if parseRaw
+              then rawBlock "latex" ("\\" <> name <> untokenize toks)
+              else mempty
+
+-- | The arguments of tcolorbox's @\\newtcolorbox@ and the commands like it:
+-- @[init options]{name}[number of arguments][default]{options}@.
+tcolorboxDefinition :: PandocMonad m => LP m ()
+tcolorboxDefinition = skipopts *> definitionArg *> skipopts *> definitionArg
+
+definitionArg :: PandocMonad m => LP m ()
+definitionArg = void (spaces *> braced)
+
+-- | Package and class messages, such as
+-- @\\PackageError{package}{message}{help}@, with their numbers of
+-- arguments.  They produce no output, and may occur in inline contexts,
+-- e.g. in a macro that reports a missing value.  Between paragraphs they
+-- give a paragraph with no content, which is dropped.
+messageCommands :: [(Text, Int)]
+messageCommands =
+  [ ("PackageError", 3), ("PackageWarning", 2)
+  , ("PackageWarningNoLine", 2), ("PackageInfo", 2)
+  , ("ClassError", 3), ("ClassWarning", 2)
+  , ("ClassWarningNoLine", 2), ("ClassInfo", 2) ]
+
+-- | Skip the arguments of a message command.
+messageArgs :: PandocMonad m => Int -> LP m ()
+messageArgs n = void $ count n braced
+
+-- | Skip an argument of a box command, such as the width of
+-- @\\resizebox@.
+boxArg :: PandocMonad m => LP m ()
+boxArg = void braced
+
+-- | The contents of a box command such as @\\scalebox@ in an inline
+-- context.  A box is set in horizontal mode, where a paragraph break
+-- does nothing, so blank lines are read as spaces.  Contents that are
+-- not inline, such as a @tikzpicture@, are skipped.
+boxContents :: PandocMonad m => LP m Inlines
+boxContents = boxInlines <|> (mempty <$ braced)
+
+-- | The contents of a box command read as inlines, with blank lines
+-- read as spaces.
+boxInlines :: PandocMonad m => LP m Inlines
+boxInlines = try (tokWith (inline <|> paragraphBreak))
+  where paragraphBreak = space <$ try (newlineTok *> skipMany1 blankline)
+
+-- | Parse the contents of a box command such as @\\resizebox@ as
+-- blocks when they cannot be read as inlines, e.g. a table or a
+-- @\\parbox@.  Contents that can be read as inlines are left to the
+-- inline command, so that a box at the start of a paragraph does not
+-- end the paragraph.
+boxBlocks :: PandocMonad m => LP m Blocks
+boxBlocks = try $ notFollowedBy (void boxInlines) *> blockGroup
+
 blockCommands :: PandocMonad m => M.Map Text (LP m Blocks)
-blockCommands = M.fromList
+blockCommands = M.fromList $
+   [ ("newcolumntype", packageDefinition "newcolumntype" $
+        definitionArg *> skipopts *> definitionArg)
+   ] ++
+   [ (name, fontBlocks f)
+   | (name, f) <- ("texttt", formatCode nullAttr) : ("underline", underline)
+                  : textFontCommands ] ++
+   [ (name, packageDefinition name tcolorboxDefinition)
+   | name <- [ "newtcolorbox", "renewtcolorbox", "newtcbox", "renewtcbox"
+             , "newtcblisting", "renewtcblisting"
+             , "newtcbinputlisting", "renewtcbinputlisting" ]
+   ] ++
    [ ("par", mempty <$ skipopts)
+   , ("addtocounter", addtocounter)
    , ("parbox",  parbox)
+   , ("vbox", notFollowedBy (void vboxInlines) *> hboxBlocks)
+   , ("hbox", hboxBlocks)
+   , ("mbox", hboxBlocks)
+   , ("resizebox", boxArg *> boxArg *> boxBlocks)
+   , ("scalebox", boxArg *> skipopts *> boxBlocks)
+   , ("rotatebox", skipopts *> boxArg *> boxBlocks)
+   , ("reflectbox", boxBlocks)
+   , ("adjustbox", boxArg *> boxBlocks)
    , ("title", mempty <$ (skipopts *>
                              (grouped inline >>= addMeta "title")
                          <|> (grouped block >>= addMeta "title")))
    , ("subtitle", mempty <$ (skipopts *> tok >>= addMeta "subtitle"))
    , ("author", mempty <$ (skipopts *> authors))
+   -- \and separates institutes, as in the aa and llncs classes:
+   , ("institute", mempty <$ (skipopts *> andList "institute"))
    -- -- in letter class, temp. store address & sig as title, author
-   , ("address", mempty <$ (skipopts *> tok >>= addMeta "address"))
+   -- \and may separate affiliations in an address, which may also
+   -- hold block content such as several paragraphs:
+   , ("address", mempty <$ (skipopts *>
+        (tokWith (inline <|> (linebreak <$ controlSeq "and"))
+           >>= addMeta "address")
+        <|> (grouped block >>= addMeta "address")))
    , ("signature", mempty <$ (skipopts *> authors))
-   , ("date", mempty <$ (skipopts *> tok >>= addMeta "date"))
-   , ("newtheorem", newtheorem inline)
+   , ("date", mempty <$ (skipopts *> (tok >>= addMeta "date")
+                          <|> (grouped block >>= addMeta "date")))
+   , ("newtheorem", newtheorem True)
+   , ("newtheorem*", newtheorem False)
    , ("theoremstyle", theoremstyle)
    -- KOMA-Script metadata commands
    , ("extratitle", mempty <$ (skipopts *> tok >>= addMeta "extratitle"))
@@ -980,13 +1472,14 @@ blockCommands = M.fromList
    , ("pfbreak", pure horizontalRule)
    , ("pfbreak*", pure horizontalRule)
    --
-   , ("hrule", pure horizontalRule)
-   , ("strut", pure mempty)
+   , ("hrule", horizontalRule <$ ruleSpecs)
    , ("rule", rule)
    , ("item", looseItem)
    , ("documentclass", skipopts *> braced *> preamble)
-   , ("centerline", para . trimInlines <$> (skipopts *> tok))
-   , ("caption", mempty <$ setCaption inline)
+   , ("centerline", skipopts *>
+        ((divWith ("", ["center"], []) <$> hboxBlocks)
+          <|> (para . trimInlines <$> tok)))
+   , ("caption", mempty <$ setCaption block inline)
    , ("bibliography", mempty <$ (skipopts *> braced >>=
          addMeta "bibliography" . splitBibs . untokenize))
    , ("addbibresource", mempty <$ (skipopts *> braced >>=
@@ -1014,14 +1507,37 @@ blockCommands = M.fromList
    -- include
    , ("include", rawBlockOr "include" $ include "include")
    , ("input", rawBlockOr "input" $ include "input")
+   , ("expandableinput", rawBlockOr "expandableinput" $ include "input")
    , ("subfile", rawBlockOr "subfile" doSubfile)
    , ("usepackage", rawBlockOr "usepackage" usepackage)
-   -- preamble
-   , ("PackageError", mempty <$ (braced >> braced >> braced))
+   -- LaTeX3 conveniences, parsed and ignored:
+   , ("ExplSyntaxOn", pure mempty)
+   , ("ExplSyntaxOff", pure mempty)
+   , ("ShowCommand", mempty <$ withVerbatimMode (spaces *> anyControlSeq))
+   , ("ShowEnvironment", mempty <$ braced)
+   , ("DeclareKeys", mempty <$ (skipopts *> braced))
+   , ("DeclareUnknownKeyHandler", mempty <$ (skipopts *> braced))
+   , ("ProcessKeyOptions", mempty <$ skipopts)
+   , ("SetKeys", mempty <$ (skipopts *> braced))
+   -- LaTeX3 case changing
+   , ("DeclareUppercaseExclusions", declareCaseExclusions "upper")
+   , ("DeclareLowercaseExclusions", declareCaseExclusions "lower")
+   , ("DeclareTitlecaseExclusions", declareCaseExclusions "title")
+   , ("AddToNoCaseChangeList", mempty <$ braced)
+   , ("DeclareCaseChangeEquivalent", mempty <$
+        (withVerbatimMode (spaces *> anyControlSeq) *> braced))
+   , ("DeclareUppercaseMapping", mempty <$ (skipopts *> braced *> braced))
+   , ("DeclareLowercaseMapping", mempty <$ (skipopts *> braced *> braced))
+   , ("DeclareTitlecaseMapping", mempty <$ (skipopts *> braced *> braced))
    -- epigraph package
    , ("epigraph", epigraph)
    -- alignment
    , ("raggedright", pure mempty)
+   -- etoolbox
+   , ("newtoggle", braced >>= newToggle)
+   , ("toggletrue", braced >>= setToggle True)
+   , ("togglefalse", braced >>= setToggle False)
+   , ("iftoggle", try $ ifToggle >> block)
    ]
 
 skipSameFileToks :: PandocMonad m => LP m ()
@@ -1038,6 +1554,8 @@ environments = M.union (tableEnvironments block inline) $
    , ("letter", env "letter" letterContents)
    , ("minipage", divWith ("",["minipage"],[]) <$>
        env "minipage" (skipopts *> spaces *> optional braced *> spaces *> blocks))
+   , ("adjustbox", divWith ("",["adjustbox"],[]) <$>
+       env "adjustbox" (boxArg *> blocks))
    , ("figure", env "figure" figure')
    , ("figure*", env "figure*" figure')
    , ("subfigure", env "subfigure" $ skipopts *> tok *> figure')
@@ -1065,12 +1583,7 @@ environments = M.union (tableEnvironments block inline) $
    , ("ly", rawVerbEnv "ly")
    -- amsthm
    , ("proof", proof blocks opt)
-   -- etoolbox
-   , ("ifstrequal", ifstrequal)
-   , ("newtoggle", braced >>= newToggle)
-   , ("toggletrue", braced >>= setToggle True)
-   , ("togglefalse", braced >>= setToggle False)
-   , ("iftoggle", try $ ifToggle >> block)
+   -- other
    , ("CSLReferences", braced >> braced >> env "CSLReferences" blocks)
    , ("otherlanguage", env "otherlanguage" otherlanguageEnv)
    ]
@@ -1106,9 +1619,10 @@ environment :: PandocMonad m => LP m Blocks
 environment = try $ do
   controlSeq "begin"
   name <- untokenize <$> braced
-  M.findWithDefault mzero name environments <|>
+  envMap <- envEnvironments <$> askEnv
+  M.findWithDefault mzero name envMap <|>
     langEnvironment name <|>
-    theoremEnvironment blocks opt name <|>
+    theoremEnvironment blocks inlines opt name <|>
     if M.member name (inlineEnvironments
                        :: M.Map Text (LP PandocPure Inlines))
        then mzero
@@ -1136,7 +1650,7 @@ rawEnv name = do
 rawVerbEnv :: PandocMonad m => Text -> LP m Blocks
 rawVerbEnv name = do
   pos <- getPosition
-  (_, raw) <- withRaw $ verbEnv name
+  (_, raw) <- withRaw $ withVerbatimMode body
   let raw' = "\\begin{" <> name <> "}" <> untokenize raw
   exts <- getOption readerExtensions
   let parseRaw = extensionEnabled Ext_raw_tex exts
@@ -1145,6 +1659,11 @@ rawVerbEnv name = do
      else do
        report $ SkippedContent raw' pos
        return mempty
+ where
+  -- Unlike verbatim, the environment may contain a nested environment
+  -- of the same name (e.g. a tikzpicture in a tikz node), whose \end
+  -- does not end the outer one.
+  body = manyTill (void (begin_ name *> body) <|> void anyTok) (end_ name)
 
 fancyverbEnv :: PandocMonad m => Text -> LP m Blocks
 fancyverbEnv name = do
@@ -1206,12 +1725,12 @@ letterContents = do
   let addr = case lookupMeta "address" (sMeta st) of
                   Just (MetaBlocks [Plain xs]) ->
                      para $ trimInlines $ fromList xs
+                  Just (MetaBlocks addrBlocks) -> fromList addrBlocks
                   _ -> mempty
   return $ addr <> bs -- sig added by \closing
 
 figure' :: PandocMonad m => LP m Blocks
 figure' = try $ do
-  sp
   poshint <- option "" $ untokenize <$> bracketedToks
   sp
   resetCaption
@@ -1306,7 +1825,6 @@ descItem :: PandocMonad m => LP m (Inlines, [Blocks])
 descItem = do
   optional spaces1
   controlSeq "item"
-  sp
   ils <- opt
   bs <- blocks
   return (ils, [bs])
@@ -1342,7 +1860,6 @@ orderedList' = try $ do
                                ctr <- untokenize <$> braced
                                guard $ "enum" `T.isPrefixOf` ctr
                                guard $ T.all (`elem` ['i','v']) (T.drop 4 ctr)
-                               sp
                                num <- untokenize <$> braced
                                case safeRead num of
                                     Just i -> return (i + 1 :: Int)
@@ -1367,9 +1884,19 @@ block = do
                                <|> blockCommand
             _                 -> mzero)
           <|> paragraph
-          <|> grouped block
+          <|> (closedGroupAhead *> groupedBlocks)
+          <|> unmatchedGroupDelimiter
   trace (T.take 60 $ tshow $ B.toList res)
   return res
 
 blocks :: PandocMonad m => LP m Blocks
 blocks = mconcat <$> many block
+
+-- | A group read as blocks.  A group still open at @\\end{document}@
+-- is closed there, as TeX does (with only a warning).
+groupedBlocks :: PandocMonad m => LP m Blocks
+groupedBlocks = try $ do
+  bgroup
+  mconcat <$> manyTill block (void egroup <|> endOfDocument)
+ where
+  endOfDocument = lookAhead (end_ "document") *> popGroupMacros

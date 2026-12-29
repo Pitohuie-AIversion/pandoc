@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fspecialise-aggressively #-}
 {-# LANGUAGE FlexibleContexts    #-}
 {-# LANGUAGE OverloadedStrings   #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -15,22 +16,26 @@ Conversion from reStructuredText to 'Pandoc' document.
 -}
 module Text.Pandoc.Readers.RST ( readRST ) where
 import Control.Arrow (second)
-import Control.Monad (forM_, guard, liftM, mplus, mzero, when, unless)
+import Control.Monad (forM_, guard, liftM, mplus, mzero, when, unless, void)
 import Control.Monad.Except (throwError)
 import Control.Monad.Identity (Identity (..))
-import Data.Char (isHexDigit, isSpace, toUpper, isAlphaNum, generalCategory,
+import Data.Char (isDigit, isHexDigit, isSpace, toUpper, isAlphaNum,
+                  generalCategory,
                   GeneralCategory(OpenPunctuation, InitialQuote, FinalQuote,
                                   DashPunctuation, OtherSymbol))
-import Data.List (deleteFirstsBy, elemIndex, nub, partition, sort, transpose)
+import Data.List (elemIndex, partition, sort, transpose)
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe, maybeToList, isJust)
+import qualified Text.Pandoc.MetaFields as MF
+import Data.Maybe (fromMaybe, maybeToList, isJust, isNothing, catMaybes)
 import Data.Sequence (ViewR (..), viewr)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import Text.Printf (printf)
 import Text.Pandoc.Builder (Blocks, Inlines, fromList, setMeta, trimInlines)
 import qualified Text.Pandoc.Builder as B
 import Text.Pandoc.Class (PandocMonad, readFileFromDirs, fetchItem, getTimestamp)
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Text.Pandoc.CSV (CSVOptions (..), defaultCSVOptions, parseCSV)
 import Text.Pandoc.Definition
 import Text.Pandoc.Error
@@ -44,6 +49,7 @@ import Text.Pandoc.Walk (walkM)
 import qualified Text.Pandoc.UTF8 as UTF8
 import Data.Time.Format
 import System.FilePath (takeDirectory)
+import Data.Containers.ListUtils (nubOrd)
 
 -- TODO:
 -- [ ] .. parsed-literal
@@ -53,6 +59,7 @@ readRST :: (PandocMonad m, ToSources a)
         => ReaderOptions -- ^ Reader options
         -> a
         -> m Pandoc
+{-# SPECIALIZE readRST :: ToSources a => ReaderOptions -> a -> PandocIO Pandoc #-}
 readRST opts s = do
   parsed <- readWithM parseRST def{ stateOptions = opts }
                (ensureFinalNewlines 2 (toSources s))
@@ -73,8 +80,35 @@ underlineChars :: [Char]
 underlineChars = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 
 -- treat these as potentially non-text when parsing inline:
-specialChars :: [Char]
-specialChars = "\\`|*_<>$:/[]{}()-.\"'\8216\8217\8220\8221"
+-- (equivalent to the character class "\\`|*_<>$:/[]{}()-.\"'\8216\8217\8220\8221")
+isSpecialChar :: Char -> Bool
+isSpecialChar c =
+  case c of
+    '\\' -> True
+    '`'  -> True
+    '|'  -> True
+    '*'  -> True
+    '_'  -> True
+    '<'  -> True
+    '>'  -> True
+    '$'  -> True
+    ':'  -> True
+    '/'  -> True
+    '['  -> True
+    ']'  -> True
+    '{'  -> True
+    '}'  -> True
+    '('  -> True
+    ')'  -> True
+    '-'  -> True
+    '.'  -> True
+    '"'  -> True
+    '\'' -> True
+    '\8216' -> True
+    '\8217' -> True
+    '\8220' -> True
+    '\8221' -> True
+    _    -> False
 
 --
 -- parsing documents
@@ -119,13 +153,14 @@ metaFromDefList :: [([Inline], [[Block]])] -> Meta -> Meta
 metaFromDefList ds meta = adjustAuthors $ foldr f meta ds
  where f (k,v) =
          case v of
-           [[Plain ils]] ->  setMeta (T.toLower (stringify k)) $ MetaInlines ils
-           _ -> setMeta (T.toLower (stringify k)) $ mconcat $ map fromList v
-       adjustAuthors (Meta metamap) = Meta $ M.adjust splitAuthors "author"
-                                           $ M.mapKeys (\k ->
-                                                 if k == "authors"
-                                                    then "author"
-                                                    else k) metamap
+           [[Plain ils]] ->  setMeta (T.toLower (stringifyInlines k)) $
+                                MetaInlines ils
+           _ -> setMeta (T.toLower (stringifyInlines k)) $
+                  mconcat $ map fromList v
+       adjustAuthors (Meta metamap) = Meta $ MF.alter (fmap splitAuthors) "author"
+                                           $ MF.fromList
+                                           [ (if k == "authors" then "author" else k, v)
+                                           | (k, v) <- MF.toList metamap ]
        splitAuthors (MetaInlines xs)  = MetaList $ map MetaInlines
                                                  $ splitAuthors' xs
        splitAuthors x                 = x
@@ -161,16 +196,22 @@ parseRST = do
   let (blocks', meta') = if standalone
                             then titleTransform (blocks, meta)
                             else (blocks, meta)
-  let reversedNotes = stateNotes state
-  updateState $ \s -> s { stateNotes = reverse reversedNotes }
-  doc <- walkM resolveReferences =<<
+  let notes = reverse $ stateNotes state
+  -- Named notes are never removed, so we can look them up in a Map;
+  -- auto-numbered notes are consumed in order of occurrence, so we
+  -- keep them in a list (in stateNotes):
+  let isAutoNote (r, _) = r == "*" || r == "#"
+  let namedNotes = M.fromList $ reverse $ filter (not . isAutoNote) notes
+        -- reverse, so that the first occurrence of a label wins
+  updateState $ \s -> s { stateNotes = filter isAutoNote notes }
+  doc <- walkM (resolveReferences namedNotes) =<<
          walkM resolveBlockSubstitutions
          (Pandoc meta' (blocks' ++ refBlock))
   reportLogMessages
   return doc
 
 resolveBlockSubstitutions :: PandocMonad m => Block -> RSTParser m Block
-resolveBlockSubstitutions x@(Para [Link _attr _ (s,_)])
+resolveBlockSubstitutions (Para [Link _attr ils (s,_)])
   | Just ref <- T.stripPrefix "##SUBST##" s = do
           substTable <- stateSubstitutions <$> getState
           let key@(Key key') = toKey $ stripFirstAndLast ref
@@ -178,69 +219,93 @@ resolveBlockSubstitutions x@(Para [Link _attr _ (s,_)])
                Nothing     -> do
                  pos <- getPosition
                  logMessage $ ReferenceNotFound (tshow key') pos
-                 return x
+                 return $ Para ils
                Just target -> case
                  B.toList target of
                    [bl] -> return bl
                    bls -> return $ Div nullAttr bls
 resolveBlockSubstitutions x = return x
 
-resolveReferences :: PandocMonad m => Inline -> RSTParser m Inline
-resolveReferences x@(Link _ ils (s,_))
+resolveReferences :: PandocMonad m
+                  => M.Map Text Text  -- ^ named notes
+                  -> Inline -> RSTParser m Inline
+resolveReferences namedNotes = resolveReferences' namedNotes Set.empty
+
+resolveReferences' :: PandocMonad m
+                   => M.Map Text Text -> Set.Set Key -> Inline
+                   -> RSTParser m Inline
+resolveReferences' namedNotes seen x@(Link _ ils (s,_))
   | Just ref <- T.stripPrefix "##REF##" s = do
       let isAnonKey (Key (T.uncons -> Just ('_',_))) = True
           isAnonKey _                                = False
       state <- getState
       let keyTable = stateKeys state
-      let anonKeys = sort $ filter isAnonKey $ M.keys keyTable
       key <-  if ref == "_" -- anonymous key
                 then
-                  case anonKeys of
-                    []    -> mzero -- TODO log?
-                    (k:_) -> return k
+                  -- anonymous keys are named _0000, _0001, ... so the
+                  -- next one to use is the smallest key >= "_":
+                  case M.lookupGE (Key "_") keyTable of
+                    Just (k, _) | isAnonKey k -> return k
+                    _                         -> mzero -- TODO log?
                 else return $ toKey ref
-      ((src,tit), attr) <- lookupKey [] key
-      -- if anonymous link, remove key so it won't be used again
-      when (isAnonKey key) $ updateState $ \st ->
-                              st{ stateKeys = M.delete key keyTable }
-      return $ Link attr ils (src, tit)
+      if key `Set.member` seen
+         then do
+           pos <- getPosition
+           let Key key' = key
+           logMessage $ CircularReference key' pos
+           return x
+         else do
+           ((src,tit), attr) <- lookupKey [] key
+           when (isAnonKey key) $ updateState $ \st ->
+                                   st{ stateKeys = M.delete key keyTable }
+           resolveReferences' namedNotes (Set.insert key seen)
+             (Link attr ils (src, tit))
   | Just ref <- T.stripPrefix "##NOTE##" s = do
       state <- getState
-      let notes = stateNotes state
-      case lookup ref notes of
+      let autoNotes = stateNotes state
+      let mbnote = if ref == "*" || ref == "#" -- auto-numbered
+                      -- consume the note, so the next auto-numbered
+                      -- note doesn't get the same contents:
+                      then case break ((== ref) . fst) autoNotes of
+                             (xs, (_, raw) : ys) -> Just (raw, xs ++ ys)
+                             _                   -> Nothing
+                      else (\raw -> (raw, autoNotes)) <$>
+                             M.lookup ref namedNotes
+      case mbnote of
         Nothing   -> do
           pos <- getPosition
           logMessage $ ReferenceNotFound ref pos
           return x
-        Just raw  -> do
+        Just (raw, newnotes) -> do
           -- We temporarily empty the note list while parsing the note,
           -- so that we don't get infinite loops with notes inside notes...
           -- Note references inside other notes are allowed in reST, but
           -- not yet in this implementation.
           updateState $ \st -> st{ stateNotes = [] }
           contents <- parseFromString' parseBlocks raw
-          let newnotes = if ref == "*" || ref == "#" -- auto-numbered
-                            -- delete the note so the next auto-numbered note
-                            -- doesn't get the same contents:
-                            then deleteFirstsBy (==) notes [(ref,raw)]
-                            else notes
           updateState $ \st -> st{ stateNotes = newnotes }
           return $ Note (B.toList contents)
   | Just ref <- T.stripPrefix "##SUBST##" s = do
           substTable <- stateSubstitutions <$> getState
           let key@(Key key') = toKey $ stripFirstAndLast ref
-          case M.lookup key substTable of
+          if key `Set.member` seen
+             then do
+               pos <- getPosition
+               logMessage $ CircularReference key' pos
+               return $ Span ("",[],[]) ils
+             else case M.lookup key substTable of
                Nothing     -> do
                  pos <- getPosition
                  logMessage $ ReferenceNotFound (tshow key') pos
-                 return x
-               Just target -> case
-                 B.toList target of
+                 return $ Span ("",[],[]) ils
+               Just target -> do
+                 resolved <- case B.toList target of
                    [Para [t]] -> return t
                    [Para xs] -> return $ Span nullAttr xs
                    bls -> return $ Span nullAttr $ blocksToInlines bls
+                 resolveReferences' namedNotes (Set.insert key seen) resolved
   | otherwise = return x
-resolveReferences x = return x
+resolveReferences' _ _ x = return x
 
 parseCitation :: PandocMonad m
               => (Text, Text) -> RSTParser m (Inlines, [Blocks])
@@ -258,25 +323,25 @@ parseBlocks :: PandocMonad m => RSTParser m Blocks
 parseBlocks = mconcat <$> manyTill block eof
 
 block :: PandocMonad m => RSTParser m Blocks
-block = choice [ codeBlock
-               , blockQuote
-               , fieldList
-               , optionList
-               , referenceKey
-               , noteBlock
-               , citationBlock
-               , directive
-               , anchor
-               , comment
-               , header
-               , hrule
-               , lineBlock     -- must go before definitionList
-               , table
-               , list
-               , lhsCodeBlock
-               , para
-               , mempty <$ blanklines
-               ] <?> "block"
+block = try $ do
+  mbc <- peekChar
+  ((case mbc of
+      Just ':' -> codeBlock <|> fieldList
+      Just '[' -> noteBlock <|> citationBlock
+      Just '.' -> referenceKey <|> noteBlock <|> citationBlock <|> directive <|>
+                     anchor <|> comment
+      Just '_' -> referenceKey
+      Just '|' -> lineBlock
+      Just c | c == '\t' || c == ' ' -> blockQuote <|> fieldList
+             | c == '-' || c == '/' -> optionList
+      _ -> mzero)
+    <|> header
+    <|> hrule
+    <|> table
+    <|> list
+    <|> lhsCodeBlock
+    <|> para
+    <|> (mempty <$ blanklines)) <?> "block"
 
 --
 -- field list
@@ -287,8 +352,9 @@ rawFieldListItem minIndent = try $ do
   indent <- length <$> many (char ' ')
   guard $ indent >= minIndent
   char ':'
-  name <- many1TillChar (noneOf "\n") (char ':')
-  (() <$ lookAhead newline) <|> skipMany1 spaceChar
+  name <- takeWhile1P (\c -> c /= '\n' && c /= ':')
+  char ':'
+  (void (lookAhead newline)) <|> skipMany1 spaceChar
   first <- anyLine
   rest <- option "" $ try $ do lookAhead (count indent (char ' ') >> spaceChar)
                                indentedBlock
@@ -330,6 +396,7 @@ optionListItem = try $ do
   bodyElements <- do
     raw <- option "" indentedBlock
     parseFromString' parseBlocks $ (rawfirst <> raw) <> "\n\n"
+  guard (not (null bodyElements))
   optional blanklines
   pure (B.code opts, [bodyElements])
 
@@ -343,7 +410,7 @@ optArg :: PandocMonad m => RSTParser m ()
 optArg = do
   c <- letter <|> char '<'
   if c == '<'
-     then () <$ manyTill (noneOf "<>") (char '>')
+     then void $ manyTill (noneOf "<>") (char '>')
      else skipMany (alphaNum <|> char '_' <|> char '-')
 
 longOpt :: PandocMonad m => RSTParser m ()
@@ -416,7 +483,7 @@ doubleHeader = do
         Nothing  -> (headerTable ++ [DoubleHeader c], length headerTable + 1)
   setState (state { stateHeaderTable = headerTable' })
   attr@(ident,_,_) <- registerHeader nullAttr txt
-  let key = toKey (stringify txt)
+  let key = toKey (stringifyInlines txt)
   updateState $ \s ->
     s { stateKeys = M.insert key (("#" <> ident,""), nullAttr) $ stateKeys s }
   return $ B.headerWith attr level txt
@@ -448,7 +515,7 @@ singleHeader = do
         Nothing  -> (headerTable ++ [SingleHeader c], length headerTable + 1)
   setState (state { stateHeaderTable = headerTable' })
   attr@(ident,_,_) <- registerHeader nullAttr txt
-  let key = toKey (stringify txt)
+  let key = toKey (stringifyInlines txt)
   updateState $ \s ->
     s { stateKeys = M.insert key (("#" <> ident,""), nullAttr) $ stateKeys s }
   return $ B.headerWith attr level txt
@@ -456,7 +523,14 @@ singleHeader = do
 singleHeader' :: PandocMonad m => RSTParser m (Inlines, Char)
 singleHeader' = try $ do
   notFollowedBy' whitespace
-  lookAhead $ anyLine >> oneOf underlineChars
+  -- check that the next line is a full underline before committing
+  -- to parsing the header text (otherwise we'd parse the first line
+  -- of many paragraphs twice):
+  lookAhead $ do
+    anyLine
+    c <- oneOf underlineChars
+    skipMany (char c)
+    blankline
   txt <- trimInlines . mconcat <$> many1 (notFollowedBy blankline >> inline)
   pos <- getPosition
   let len = sourceColumn pos - 1
@@ -484,25 +558,22 @@ hrule = try $ do
 -- code blocks
 --
 
--- read a line indented by a given string
-indentedLine :: (HasReaderOptions st, Monad m)
-             => Int -> ParsecT Sources st m Text
-indentedLine indents = try $ do
-  lookAhead spaceChar
-  gobbleAtMostSpaces indents
-  anyLine
-
 -- one or more indented lines, possibly separated by blank lines.
--- any amount of indentation will work.
+-- any amount of indentation will work; the minimum indentation
+-- is stripped from all lines (#12071).
 indentedBlock :: (HasReaderOptions st, Monad m)
               => ParsecT Sources st m Text
 indentedBlock = try $ do
-  indents <- length <$> lookAhead (many1 spaceChar)
+  lookAhead spaceChar
   lns <- many1 $ try $ do b <- option "" blanklines
-                          l <- indentedLine indents
-                          return (b <> l)
+                          lookAhead spaceChar
+                          n <- gobbleAtMostSpaces maxBound
+                          l <- anyLine
+                          return (b, n, l)
   optional blanklines
-  return $ T.unlines lns
+  let minIndent = minimum [n | (_, n, _) <- lns]
+  return $ T.unlines
+    [b <> T.replicate (n - minIndent) " " <> l | (b, n, l) <- lns]
 
 quotedBlock :: Monad m => ParsecT Sources st m Text
 quotedBlock = try $ do
@@ -615,6 +686,8 @@ definitionListItem :: PandocMonad m => RSTParser m (Inlines, [Blocks])
 definitionListItem = try $ do
   -- avoid capturing a directive or comment
   notFollowedBy (try $ char '.' >> char '.')
+  -- quickly check to see if next line is indented
+  notFollowedBy (try $ anyLine >> satisfy (\c -> c /= '\t' && c /= ' '))
   term <- trimInlines . mconcat <$> many1Till inline endline
   raw <- indentedBlock
   -- parse the extracted block, which may contain various block elements:
@@ -672,7 +745,7 @@ listItem :: PandocMonad m
 listItem start = try $ do
   (markerLength, first) <- rawListItem start
   rest <- many (listContinuation markerLength)
-  skipMany1 blankline <|> () <$ lookAhead start
+  skipMany1 blankline <|> void (lookAhead start)
   -- parsing with ListItemState forces markers at beginning of lines to
   -- count as list item markers, even if not separated by blank space.
   -- see definition of "endline"
@@ -710,7 +783,7 @@ bulletList = B.bulletList . compactify <$> many1 (listItem bulletListStart)
 comment :: Monad m => RSTParser m Blocks
 comment = try $ do
   string ".."
-  skipMany1 spaceChar <|> (() <$ lookAhead newline)
+  skipMany1 spaceChar <|> void (lookAhead newline)
   -- notFollowedBy' directiveLabel -- comment comes after directive so unnec.
   _ <- anyLine
   optional indentedBlock
@@ -855,8 +928,9 @@ directive' = do
            let figcls = concatMap (T.words . snd) figclasskv
            let figattr = ("", figcls ++ aligncls, [])
            let capt = B.caption Nothing (B.plain caption <> legend)
+           let alt = maybe caption (B.text . trim) (lookup "alt" fields)
            return $ B.figureWith figattr capt $
-             B.plain (B.imageWith (imgident, imgcls, imgkvs) src "" (B.text src))
+             B.plain (B.imageWith (imgident, imgcls, imgkvs) src "" alt)
         "image" -> do
            let src = escapeURI $ trim top
            let alt = B.str $ maybe "image" trim $ lookup "alt" fields
@@ -911,7 +985,10 @@ tableDirective top fields body = do
          let tspecs = zip aligns' widths
          return $ B.singleton $ Table attr (B.caption Nothing (B.plain title))
                                   tspecs thead tbody tfoot
-       _ -> return mempty
+       _ -> do
+         pos <- getPosition
+         logMessage $ SkippedContent body pos
+         return mempty
   where
     -- only valid on the very first row of a table section
     rowLength (Row _ rb) = sum $ cellLength <$> rb
@@ -1023,22 +1100,15 @@ csvTableDirective top fields rawcsv = do
                  _ -> replicate numOfCols ColWidthDefault
          let toRow = Row nullAttr . map B.simpleCell
              toHeaderRow l = [toRow l | not (null l)]
-         return $ B.table (B.simpleCaption $ B.plain title)
+         return $ compactifyTable
+                $ B.table (B.simpleCaption $ B.plain title)
                           (zip (replicate numOfCols AlignDefault) widths)
                           (TableHead nullAttr $ toHeaderRow headerRow)
                           [TableBody nullAttr 0 [] $ map toRow bodyRows]
                           (TableFoot nullAttr [])
 
-singleParaToPlain :: Blocks -> Blocks
-singleParaToPlain bs =
-  case B.toList bs of
-    [Para ils] -> B.fromList [Plain ils]
-    _          -> bs
-
 parseCell :: PandocMonad m => Text -> RSTParser m Blocks
-parseCell t = singleParaToPlain
-   <$> parseFromString' parseBlocks (t <> "\n\n")
-
+parseCell t = parseFromString' parseBlocks (trim t <> "\n\n")
 
 -- TODO:
 --  - Only supports :format: fields with a single format for :raw: roles,
@@ -1068,7 +1138,7 @@ addNewRole roleText fields = do
           classFieldClasses = maybe [role] T.words (lookup "class" fields)
 
           -- nub in case role name & language class are the same
-          in nub (classFieldClasses ++ codeLanguageClass ++ oldClasses)
+          in nubOrd (classFieldClasses ++ codeLanguageClass ++ oldClasses)
 
         attr = let (ident, baseClasses, keyValues) = baseAttr
                in (ident, updateClasses baseClasses, keyValues)
@@ -1155,8 +1225,8 @@ codeblock ident classes fields lang rmTrailingNewlines body =
                                      then stripTrailingNewlines
                                      else id
           attribs = (ident, classes', kvs)
-          classes' = lang
-                    : ["numberLines" | isJust (lookup "number-lines" fields)]
+          classes' =   [ lang | not (T.null lang) ]
+                    ++ ["numberLines" | isJust (lookup "number-lines" fields)]
                     ++ classes
           kvs = [(k,v) | (k,v) <- fields, k /= "number-lines", k /= "class",
                                           k /= "id", k /= "name"]
@@ -1214,7 +1284,7 @@ citationMarker = do
 noteMarker :: Monad m => RSTParser m Text
 noteMarker = do
   char '['
-  res <- many1Char digit
+  res <- takeWhile1P isDigit
       <|>
                   try (char '#' >> liftM ("#" <>) simpleReferenceName)
       <|> countChar 1 (oneOf "#*")
@@ -1254,9 +1324,9 @@ targetURI :: Monad m => ParsecT Sources st m Text
 targetURI = do
   skipSpaces
   optional $ try $ newline >> notFollowedBy blankline
-  contents <- trim <$>
-     many1Char (satisfy (/='\n')
-     <|> try (newline >> many1 spaceChar >> noneOf " \t\n"))
+  contents <- trim . mconcat <$>
+     many1 (takeWhile1P (/='\n')
+     <|> T.singleton <$> try (newline >> many1 spaceChar >> noneOf " \t\n"))
   blanklines
   return $ stripBackticks contents
   where
@@ -1358,7 +1428,6 @@ anchor = try $ do
 --    support for them
 --
 -- Simple tables TODO:
---  - column spans
 --  - multiline support
 --  - ensure that rightmost column span does not need to reach end
 --  - require at least 2 columns
@@ -1367,66 +1436,104 @@ dashedLine :: Monad m => Char -> ParsecT Sources st m (Int, Int)
 dashedLine ch = do
   dashes <- many1 (char ch)
   sp     <- many (char ' ')
-  return (length dashes, length $ dashes ++ sp)
+  return (length dashes, length sp)
 
 simpleDashedLines :: Monad m => Char -> ParsecT Sources st m [(Int,Int)]
-simpleDashedLines ch = try $ many1 (dashedLine ch)
+simpleDashedLines ch = try $ do
+  lines' <- many1 (dashedLine ch)
+  skipMany spaceChar
+  newline
+  return $ addSpaces lines'
+ where
+  addSpaces [] = []
+  addSpaces [(dashes, _)] = [(dashes, dashes)] -- Don't count trailing whitespaces
+  addSpaces ((dashes, sp) : moreLines) =
+    (dashes, dashes + sp) : addSpaces moreLines
 
 -- Parse a table row separator
-simpleTableSep :: Monad m => Char -> RSTParser m Char
-simpleTableSep ch = try $ simpleDashedLines ch >> newline
+simpleTableSep :: Monad m => Char -> RSTParser m ()
+simpleTableSep ch = void (simpleDashedLines ch)
 
 -- Parse a table footer
-simpleTableFooter :: Monad m => RSTParser m Text
-simpleTableFooter = try $ simpleTableSep '=' >> blanklines
+simpleTableFooter :: Monad m => RSTParser m ()
+simpleTableFooter = try $ simpleTableSep '=' >> void blanklines
 
 -- Parse a raw line and split it into chunks by indices.
-simpleTableRawLine :: Monad m => [Int] -> RSTParser m [Text]
-simpleTableRawLine indices = simpleTableSplitLine indices <$> anyLine
+simpleTableRawLine :: Monad m => [Int] -> RSTParser m [(Text, ColSpan)]
+simpleTableRawLine indices = do
+  row <- rowWithOptionalColSpan
 
-simpleTableRawLineWithInitialEmptyCell :: Monad m => [Int] -> RSTParser m [Text]
+  case simpleTableSplitLine indices row of
+    Just rowLine -> return rowLine
+    Nothing -> Prelude.fail "col spans don't match"
+
+simpleTableRawLineWithInitialEmptyCell :: Monad m => [Int] -> RSTParser m [(Text, ColSpan)]
 simpleTableRawLineWithInitialEmptyCell indices = try $ do
   cs <- simpleTableRawLine indices
   let isEmptyCell = T.all (\c -> c == ' ' || c == '\t')
   case cs of
-    c:_ | isEmptyCell c -> return cs
+    c:_ | isEmptyCell (fst c) -> return cs
     _ -> mzero
 
 -- Parse a table row and return a list of blocks (columns).
-simpleTableRow :: PandocMonad m => [Int] -> RSTParser m [Blocks]
+simpleTableRow :: PandocMonad m => [Int] -> RSTParser m [(Blocks, RowSpan, ColSpan)]
 simpleTableRow indices = do
-  notFollowedBy' (blanklines <|> simpleTableFooter)
+  notFollowedBy' (void blanklines <|> simpleTableFooter)
   firstLine <- simpleTableRawLine indices
   conLines  <- many $ simpleTableRawLineWithInitialEmptyCell indices
-  let cols = map T.unlines . transpose $ firstLine : conLines ++
+  let cols = map T.unlines . transpose $ (map fst firstLine) : (map (map fst) conLines) ++
                                   [replicate (length indices) ""
                                     | not (null conLines)]
-  mapM parseCell cols
+  let rowParser = mapM parseCell cols
+  fmap (\blocks -> zip3 blocks (repeat 1) (map snd firstLine)) rowParser
 
-simpleTableSplitLine :: [Int] -> Text -> [Text]
-simpleTableSplitLine indices line =
-  map trimr $ drop 1 $ splitTextByIndices (init indices) line
+simpleTableSplitLine :: [Int] -> (Text, Maybe [Int]) -> Maybe [(Text, ColSpan)]
+simpleTableSplitLine indices (line, maybeColspanIndices) =
+  fmap (zip tableLines) columnSpans
+ where
+  splitTableLines lineIndices = map trimr $ drop 1 $ splitTextByIndices (init lineIndices) line
+  (tableLines, columnSpans) = case maybeColspanIndices of
+      Nothing -> (splitTableLines indices, Just $ repeat 1)
+      Just colSpanIndices -> (splitTableLines colSpanIndices, colSpans indices colSpanIndices)
 
 simpleTableHeader :: PandocMonad m
                   => Bool  -- ^ Headerless table
-                  -> RSTParser m ([[Blocks]], [Alignment], [Int])
+                  -> RSTParser m ([[(Blocks, RowSpan, ColSpan)]], [Alignment], [Int])
 simpleTableHeader headless = try $ do
   optional blanklines
+  dashes <- simpleDashedLines '='
+
   rawContent  <- if headless
-                    then return [""]
-                    else simpleTableSep '=' >> many1 (notFollowedBy (simpleDashedLines '=') >> anyLine)
-  dashes      <- if headless
-                    then simpleDashedLines '='
-                    else simpleDashedLines '=' <|> simpleDashedLines '-'
-  newline
-  let lines'   = map snd dashes
-  let indices  = scanl (+) 0 lines'
+                    then return [("", Nothing)]
+                    else many1 $ notFollowedBy (simpleDashedLines '=') >> rowWithOptionalColSpan
+
+  unless headless $ simpleTableSep '='
+
+  let (lines', indices) = dashedLinesToLinesWithIndices dashes
   let aligns   = replicate (length lines') AlignDefault
   let rawHeads = if headless
                     then []
                     else map (simpleTableSplitLine indices) rawContent
-  heads <- mapM ( mapM $ parseFromString' (mconcat <$> many plain) . trim) rawHeads
-  return (heads, aligns, indices)
+
+  when (any isNothing rawHeads) $ Prelude.fail "col spans don't match"
+
+  let justRawHeads  = catMaybes rawHeads
+  let rawHeads'     = map fst <$> justRawHeads
+  let columnSpans   = map snd <$> justRawHeads
+  heads <- mapM (mapM $ parseFromString' (mconcat <$> many plain) . trim) rawHeads'
+  let headsWithSpans = zipWith3 zip3 heads singleRowSpans columnSpans
+  return (headsWithSpans, aligns, indices)
+
+rowWithOptionalColSpan :: Monad m
+                       => RSTParser m (Text, Maybe [Int])
+rowWithOptionalColSpan = do
+  line <- anyLine
+  colSpanHyphens <- optionMaybe $ simpleDashedLines '-'
+
+  let colSpan = fmap colSpanFromHyphens colSpanHyphens
+  return (line, colSpan)
+ where
+  colSpanFromHyphens colSpanHyphens = snd $ dashedLinesToLinesWithIndices colSpanHyphens
 
 -- Parse a simple table.
 simpleTable :: PandocMonad m
@@ -1435,7 +1542,7 @@ simpleTable :: PandocMonad m
 simpleTable headless = do
   let wrapIdFst (a, b, c) = (Identity a, b, c)
       wrapId = fmap Identity
-  tbl <- runIdentity <$> tableWith
+  tbl <- runIdentity <$> tableWithSpans
            (wrapIdFst <$> simpleTableHeader headless)
            (wrapId <$> simpleTableRow)
            sep simpleTableFooter
@@ -1456,61 +1563,89 @@ gridTable = runIdentity <$>
   gridTableWith (Identity <$> parseBlocks)
 
 table :: PandocMonad m => RSTParser m Blocks
-table = gridTable <|> simpleTable False <|> simpleTable True <?> "table"
+table = compactifyTable <$>
+  (gridTable <|> simpleTable False <|> simpleTable True <?> "table")
 
 --
 -- inline
 --
 
 inline :: PandocMonad m => RSTParser m Inlines
-inline =
-  (note          -- can start with whitespace, so try before ws
-    <|> do notAfterString >>= guard
-           (link <|> inlineAnchor <|> strong <|> emph)
-    <|> code
-    <|> subst
-    <|> interpretedRole
+inline = do
+  mbc <- peekChar
+  notAfterStr <- notAfterString
+  ((case mbc of
+        Just '_' | notAfterStr -> inlineAnchor
+        Just '*' | notAfterStr -> (strong <|> emph)
+        Just '`' -> code
+                  <|> (guard notAfterStr *> (link <|> inlineAnchor))
+                  <|> interpretedRole
+        Just '|' -> subst
+        Just ':' -> interpretedRole
+        Just '[' -> note <|> quotedSymbol
+        Just c | c == ' ' || c == '\t' -> note
+               | c `elem` ("([{<\"'\8216\8220" :: [Char]) -> quotedSymbol
+        _ -> mzero)
+    <|> (guard notAfterStr *> (link <|> inlineAnchor))
     <|> inlineContent) <?> "inline"
 
 -- strings, spaces and other characters that can appear either by
 -- themselves or within inline markup
 inlineContent :: PandocMonad m => RSTParser m Inlines
-inlineContent = choice [ whitespace
-                       , str
-                       , endline
-                       , smart
-                       , hyphens
-                       , escapedChar
-                       , symbol ] <?> "inline content"
+inlineContent = try $ do
+  mbc <- peekChar
+  ((case mbc of
+    Just ' ' -> whitespace
+    Just '\t' -> whitespace
+    Just '\n' -> endline
+    Just '\\' -> escapedChar
+    Just '"' -> smart
+    Just '\'' -> smart
+    Just '.' -> smart
+    Just '-' -> smart
+    Just c | not (isSpecialChar c) -> str
+    _ -> mzero) <|> symbol) <?> "inline content"
 
 parseInlineFromText :: PandocMonad m => Text -> RSTParser m Inlines
 parseInlineFromText = parseFromString' (trimInlines . mconcat <$> many inline)
 
-hyphens :: Monad m => RSTParser m Inlines
-hyphens = do
-  result <- many1Char (char '-')
-  optional endline
-  -- don't want to treat endline after hyphen or dash as a space
-  return $ B.str result
-
 escapedChar :: Monad m => RSTParser m Inlines
 escapedChar = do c <- escaped anyChar
-                 unless (canPrecedeOpener c) updateLastStrPos
-                 return $ if c == ' ' || c == '\n' || c == '\r'
-                             -- '\ ' is null in RST
-                             then mempty
-                             else B.str $ T.singleton c
+                 if c == ' ' || c == '\n' || c == '\r'
+                    -- '\ ' is null in RST
+                    then return mempty
+                    else do
+                      unless (canPrecedeOpener c) updateLastStrPos
+                      return $ B.str $ T.singleton c
 
+-- Characters that may precede an inline markup start-string: the ASCII
+-- characters - : / ' " < ( [ { and similar non-ASCII punctuation.
 canPrecedeOpener :: Char -> Bool
 canPrecedeOpener c =
+  c == ':' || c == '/' || c == '\'' || c == '"' || c == '<' ||
   generalCategory c `elem`
    [OpenPunctuation, InitialQuote, FinalQuote, DashPunctuation, OtherSymbol]
 
 symbol :: Monad m => RSTParser m Inlines
 symbol = do
-  c <- oneOf specialChars
+  c <- satisfy isSpecialChar
   unless (canPrecedeOpener c) updateLastStrPos
   return $ B.str $ T.singleton c
+
+-- A start-string between an opening character and the matching closing
+-- character, as in (*) or "*", is not inline markup.
+quotedSymbol :: Monad m => RSTParser m Inlines
+quotedSymbol = try $ do
+  opener <- oneOf "([{<\"'\8216\8220"
+  case lookup opener openersClosers of
+    Nothing -> mzero
+    Just closer ->
+      B.text . (\c -> T.pack [opener, c, closer])
+         <$> try (oneOf "*`|" <* char closer)
+ where
+  openersClosers = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'),
+                    ('"', '"'), ('\'', '\''),
+                    ('\8216', '\8217'), ('\8220', '\8221')]
 
 -- parses inline code, between codeStart and codeEnd
 code :: Monad m => RSTParser m Inlines
@@ -1658,7 +1793,7 @@ unmarkedInterpretedText = try $ do
       <|> (char '\\' >> ((\c -> ['\\',c]) <$> noneOf "\n"))
       <|> (string "\n" <* notFollowedBy blankline)
       <|> try (string "`" <*
-                notFollowedBy (() <$ roleMarker) <*
+                notFollowedBy (void roleMarker) <*
                 lookAhead (satisfy isAlphaNum))
        )
   char '`'
@@ -1669,10 +1804,11 @@ whitespace = B.space <$ skipMany1 spaceChar <?> "whitespace"
 
 str :: Monad m => RSTParser m Inlines
 str = do
-  let strChar = noneOf ("\t\n " ++ specialChars)
-  result <- many1Char strChar
+  result <- takeWhile1P isStrChar
   updateLastStrPos
   return $ B.str result
+ where
+  isStrChar c = c /= '\t' && c /= '\n' && c /= ' ' && not (isSpecialChar c)
 
 -- an endline character that can be treated as a space, not a structural break
 endline :: Monad m => RSTParser m Inlines
@@ -1690,7 +1826,28 @@ endline = try $ do
 --
 
 link :: PandocMonad m => RSTParser m Inlines
-link = choice [explicitLink, referenceLink, autoLink]  <?> "link"
+link = do
+  linkPossible
+  choice [explicitLink, referenceLink, autoLink]  <?> "link"
+
+-- Fail fast if no link parser can succeed here: each of them
+-- requires one of the characters @`[_:\@@ before the next
+-- whitespace ('`' for explicit links and quoted reference names,
+-- '[' for citation names, '_' for reference links, ':' after the
+-- scheme of a URI, '@' in an email address).  Checking this on the
+-- raw input is much cheaper than running each link parser over the
+-- next word only to have it fail.
+linkPossible :: Monad m => RSTParser m ()
+linkPossible = do
+  Sources inps <- getInput
+  case inps of
+    [] -> mzero
+    (_, t) : rest -> do
+      let (w, t') = T.break (\c -> c == ' ' || c == '\t' || c == '\n') t
+      guard $ (T.null t' && not (null rest))
+                -- word may continue in next chunk: inconclusive
+            || T.any (\c -> c == '`' || c == '[' || c == '_' ||
+                            c == ':' || c == '@') w
 
 explicitLink :: PandocMonad m => RSTParser m Inlines
 explicitLink = try $ do
@@ -1712,7 +1869,7 @@ explicitLink = try $ do
   let label'' = if label' == mempty
                    then B.str src
                    else label'
-  let key = toKey $ stringify label'
+  let key = toKey $ stringifyInlines label'
   unless (key == Key mempty) $ do
     updateState $ \s -> s{
       stateKeys = M.insert key ((src',""), nullAttr) $ stateKeys s }
@@ -1765,11 +1922,13 @@ lookupKey oldkeys key = do
 
 autoURI :: Monad m => RSTParser m Inlines
 autoURI = do
+  nextWordContains (== ':')  -- fast rejection
   (orig, src) <- uri
   return $ B.link src "" $ B.str orig
 
 autoEmail :: Monad m => RSTParser m Inlines
 autoEmail = do
+  nextWordContains (== '@')  -- fast rejection
   (orig, src) <- emailAddress
   return $ B.link src "" $ B.str orig
 
@@ -1806,3 +1965,37 @@ inlineAnchor = try $ do
     s{ stateKeys = M.insert (toKey name) (("#" <> ident, ""), nullAttr)
                     (stateKeys s) }
   pure $ B.spanWith (ident,[],[]) (B.text name)
+
+dashedLinesToLinesWithIndices :: [(Int, Int)] -> ([Int], [Int])
+dashedLinesToLinesWithIndices dashes =
+  let lines'  = map snd dashes
+      indices = scanl (+) 0 lines'
+  in  (lines', indices)
+
+-- | Determines column spans by appying indices of a table border with column span indices.
+--
+-- The indices need to align.
+colSpans :: [Int] -> [Int] -> Maybe [ColSpan]
+colSpans [] []  = Just []
+colSpans [] _   = Nothing
+colSpans _ []   = Nothing
+colSpans (index : indices) colSpanIndices@(colIndex : colSpanIndicesTail)
+    | index /= colIndex = colSpans indices colSpanIndices
+    | otherwise =
+        -- For a matching index start counting the column spans.
+        let (spanCount, remainingIndices, remainingColSpanindices) = colSpanCount indices colSpanIndicesTail 1
+        in  (:) spanCount <$> colSpans remainingIndices remainingColSpanindices
+
+-- | Counts column spans by consuming all non-matching indices until a matching one is encountered.
+--
+-- If the indices match, the end of a column span has been encountered and the
+-- column count can be returned. Otherwise, if the indices don't match, add to
+-- the span count until a matching index is found.
+colSpanCount :: [Int] -> [Int] -> ColSpan -> (ColSpan, [Int], [Int])
+colSpanCount [] colSpanIndices spanCount = (spanCount, [], colSpanIndices)
+colSpanCount _ [] spanCount = (spanCount, [], [])
+colSpanCount indices@(index : indicesTail) colSpanIndices@(colIndex : colSpanIndicesTail) spanCount
+    | index == colIndex = case colSpanIndicesTail of
+        [] -> (spanCount, indicesTail, colSpanIndicesTail)
+        _ -> (spanCount, indices, colSpanIndices)
+    | otherwise = colSpanCount indicesTail colSpanIndices $ spanCount + 1

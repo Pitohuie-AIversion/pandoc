@@ -25,7 +25,8 @@ import Text.Pandoc.Sources
 import Text.Parsec.Pos (newPos)
 import Text.Pandoc.Options
 import Text.Pandoc.Definition
-import Text.Pandoc.Shared (addPandocAttributes, tshow)
+import Text.Pandoc.Shared (addPandocAttributes, tshow, compactifyTable,
+                           paraToPlain)
 import qualified Text.Pandoc.UTF8 as UTF8
 import Djot (ParseOptions(..), SourcePosOption(..), parseDoc, Pos(..))
 import qualified Djot.AST as D
@@ -37,7 +38,6 @@ import Text.Pandoc.Logging
 import Text.Pandoc.Emoji (emojiToInline)
 import Control.Monad.Reader
 import qualified Data.Foldable as F
-import Data.List (foldl')
 import Data.ByteString (ByteString)
 -- import Debug.Trace
 
@@ -73,8 +73,11 @@ convertBlock (D.Node pos attr bl) =  addAttrToBlock pos attr <$>
     D.Section bls -> divWith ("",["section"],[]) <$> convertBlocks bls
     D.Heading lev ils -> header lev <$> convertInlines ils
     D.BlockQuote bls -> blockQuote <$> convertBlocks bls
-    D.CodeBlock lang bs -> pure $
-      codeBlockWith ("", [UTF8.toText lang], []) $ UTF8.toText bs
+    D.CodeBlock lang bs ->
+      let classes = case UTF8.toText lang of
+                      "" -> []
+                      l -> [l]
+      in pure $ codeBlockWith ("", classes, []) $ UTF8.toText bs
     D.Div bls -> divWith nullAttr <$> convertBlocks bls
     D.OrderedList olattr listSpacing items ->
       orderedListWith olattr' .
@@ -141,7 +144,7 @@ convertBlock (D.Node pos attr bl) =  addAttrToBlock pos attr <$>
                      (hs,bs):rs -> (hs,row:bs):rs
                      [] -> [([],[row])]
       let reverseSnd (as,bs) = (as,reverse bs)
-      let bodies = reverse $ map reverseSnd $ foldl' getBody [] rest
+      let bodies = reverse $ map reverseSnd $ F.foldl' getBody [] rest
       let toCell (D.Cell _ al ils) =
             Cell nullAttr (toAlign al) (RowSpan 1) (ColSpan 1)
                    . (\is -> [Para $ toList is]) <$> convertInlines ils
@@ -152,7 +155,8 @@ convertBlock (D.Node pos attr bl) =  addAttrToBlock pos attr <$>
               mapM toRow hs <*> mapM toRow rs
       tbodies <- mapM toTableBody bodies
       let tfoot = TableFoot mempty []
-      pure $ singleton $ Table mempty capt colspecs thead tbodies tfoot
+      pure $ singleton $ compactifyTable
+           $ Table mempty capt colspecs thead tbodies tfoot
     D.RawBlock (D.Format fmt) bs -> pure $
       rawBlock (UTF8.toText fmt) (UTF8.toText bs)
 
@@ -186,7 +190,7 @@ convertInlines = fmap mconcat . mapM convertInline . F.toList . D.unMany
 convertInline :: PandocMonad m => D.Node D.Inline -> ReaderT Env m Inlines
 convertInline (D.Node pos attr il) = addAttrToInline pos attr <$>
   case il of
-    D.Str bs -> pure $ str (UTF8.toText bs)
+    D.Str bs -> pure $ text (UTF8.toText bs)
     D.Emph ils -> emph <$> convertInlines ils
     D.Strong ils -> strong <$> convertInlines ils
     D.Highlight ils -> spanWith ("",["mark"],[]) <$> convertInlines ils
@@ -256,9 +260,6 @@ internalAttribute _ = False
 
 toTight :: Blocks -> Blocks
 toTight (Many bls) = Many $ paraToPlain <$> bls
- where
-   paraToPlain (Para ils) = Plain ils
-   paraToPlain x = x
 
 toTaskListItem :: PandocMonad m
                => (D.TaskStatus, D.Blocks) -> ReaderT Env m Blocks

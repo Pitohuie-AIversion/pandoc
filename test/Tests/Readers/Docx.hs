@@ -15,11 +15,11 @@ module Tests.Readers.Docx (tests) where
 import Codec.Archive.Zip
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as B
-import qualified Data.Map as M
 import qualified Data.Text as T
 import Data.Maybe
 import System.IO.Unsafe
 import Test.Tasty
+import Test.Tasty.Golden.Advanced
 import Test.Tasty.HUnit
 import Tests.Helpers
 import Text.Pandoc
@@ -27,51 +27,23 @@ import qualified Text.Pandoc.Class as P
 import qualified Text.Pandoc.MediaBag as MB
 import Text.Pandoc.UTF8 as UTF8
 
--- We define a wrapper around pandoc that doesn't normalize in the
--- tests. Since we do our own normalization, we want to make sure
--- we're doing it right.
-
-newtype NoNormPandoc = NoNormPandoc {unNoNorm :: Pandoc}
-                 deriving Show
-
-noNorm :: Pandoc -> NoNormPandoc
-noNorm = NoNormPandoc
-
 defopts :: ReaderOptions
 defopts = def{ readerExtensions = getDefaultExtensions "docx" }
 
-instance ToString NoNormPandoc where
-  toString d = T.unpack $ purely (writeNative def{ writerTemplate = s }) $ toPandoc d
-   where s = case d of
-                  NoNormPandoc (Pandoc (Meta m) _)
-                    | M.null m  -> Nothing
-                    | otherwise -> Just mempty -- need this to get meta output
-
-instance ToPandoc NoNormPandoc where
-  toPandoc = unNoNorm
-
-compareOutput :: ReaderOptions
-                 -> FilePath
-                 -> FilePath
-                 -> IO (NoNormPandoc, NoNormPandoc)
-compareOutput opts docxFile nativeFile = do
-  df <- B.readFile docxFile
-  nf <- UTF8.toText <$> BS.readFile nativeFile
-  p <- runIOorExplode $ readDocx opts df
-  df' <- runIOorExplode $ readNative def nf
-  return (noNorm p, noNorm df')
-
-testCompareWithOptsIO :: ReaderOptions -> String -> FilePath -> FilePath -> IO TestTree
-testCompareWithOptsIO opts name docxFile nativeFile = do
-  (dp, np) <- compareOutput opts docxFile nativeFile
-  return $ test id name (dp, np)
-
-testCompareWithOpts :: ReaderOptions -> String -> FilePath -> FilePath -> TestTree
-testCompareWithOpts opts name docxFile nativeFile =
-  unsafePerformIO $ testCompareWithOptsIO opts name docxFile nativeFile
-
 testCompare :: String -> FilePath -> FilePath -> TestTree
 testCompare = testCompareWithOpts defopts
+
+testCompareWithOpts :: ReaderOptions -> String -> FilePath -> FilePath -> TestTree
+testCompareWithOpts opts testName docxFP nativeFP =
+  goldenTest
+  testName
+  (do nf <- UTF8.toText <$> BS.readFile nativeFP
+      runIOorExplode (readNative def nf))
+  (do df <- B.readFile docxFP
+      runIOorExplode (readDocx opts df))
+  (nativeDiff nativeFP)
+  (\a -> runIOorExplode (writeNative def{ writerTemplate = Just mempty} a)
+            >>= BS.writeFile nativeFP . UTF8.fromText)
 
 testForWarningsWithOptsIO :: ReaderOptions -> String -> FilePath -> [String] -> IO TestTree
 testForWarningsWithOptsIO opts name docxFile expected = do
@@ -140,9 +112,17 @@ tests = [ testGroup "document"
             "docx/char_styles.docx"
             "docx/char_styles.native"
           , testCompare
+            "double strikethrough"
+            "docx/double_strikeout.docx"
+            "docx/double_strikeout.native"
+          , testCompare
             "hyperlinks"
             "docx/links.docx"
             "docx/links.native"
+          , testCompare
+            "hyperlinks with ScreenTips"
+            "docx/link_tooltips.docx"
+            "docx/link_tooltips.native"
           , testCompare
             "hyperlinks in <w:instrText> tag"
             "docx/instrText_hyperlink.docx"
@@ -155,6 +135,18 @@ tests = [ testGroup "document"
             "empty fields with <w:instrText> tag"
             "docx/empty_field.docx"
             "docx/empty_field.native"
+          , testCompare
+            "field without <w:instrText> does not corrupt later lists"
+            "docx/field_no_instrText.docx"
+            "docx/field_no_instrText.native"
+          , testCompare
+            "field with <w:instrText> in tracked change does not corrupt later lists"
+            "docx/field_tracked_instrText.docx"
+            "docx/field_tracked_instrText.native"
+          , testCompare
+            "field without <w:instrText> in a code block keeps its text"
+            "docx/field_no_instrText_codeblock.docx"
+            "docx/field_no_instrText_codeblock.native"
           , testCompare
             "pageref hyperlinks in <w:instrText> tag"
             "docx/pageref.docx"
@@ -228,6 +220,14 @@ tests = [ testGroup "document"
             "docx/nested_smart_tags.docx"
             "docx/nested_smart_tags.native"
           , testCompare
+            "inline customXml elements"
+            "docx/custom_xml.docx"
+            "docx/custom_xml.native"
+          , testCompare
+            "dir, bdo, and ruby elements"
+            "docx/dir_bdo_ruby.docx"
+            "docx/dir_bdo_ruby.native"
+          , testCompare
             "remove anchor spans with nothing pointing to them"
             "docx/unused_anchors.docx"
             "docx/unused_anchors.native"
@@ -243,6 +243,18 @@ tests = [ testGroup "document"
             "text in shape format"
             "docx/text_in_shape_format.docx"
             "docx/text_in_shape_format.native"
+          , testCompare
+            "image inside textbox content"
+            "docx/textbox_image.docx"
+            "docx/textbox_image.native"
+          , testCompare
+            "image inside textbox content with duplicate encoding"
+            "docx/textbox_image_duplicate_encoding.docx"
+            "docx/textbox_image_duplicate_encoding.native"
+          , testCompare
+            "image with textbox caption in same paragraph"
+            "docx/image_with_textbox_caption.docx"
+            "docx/image_with_textbox_caption.native"
           ]
         , testGroup "blocks"
           [ testCompare
@@ -298,6 +310,10 @@ tests = [ testGroup "document"
             "docx/lists_sublist_reset.docx"
             "docx/lists_sublist_reset.native"
           , testCompare
+            "style-based list restarted on one item (#8367)"
+            "docx/lists_restart_8367.docx"
+            "docx/lists_restart_8367.native"
+          , testCompare
             "definition lists"
             "docx/definition_list.docx"
             "docx/definition_list.native"
@@ -346,6 +362,10 @@ tests = [ testGroup "document"
             "docx/table_with_list_cell.docx"
             "docx/table_with_list_cell.native"
           , testCompare
+            "a table with gridBefore"
+            "docx/table_gridbefore.docx"
+            "docx/table_gridbefore.native"
+          , testCompare
             "a table with a header which contains rowspans greater than 1"
             "docx/table_header_rowspan.docx"
             "docx/table_header_rowspan.native"
@@ -369,6 +389,10 @@ tests = [ testGroup "document"
             "tables with captions which don't contain a Table field"
             "docx/table_captions_no_field.docx"
             "docx/table_captions_no_field.native"
+          , testCompare
+            "tables with fewer columns in first row"
+            "docx/table_fewer_columns_first_row.docx"
+            "docx/table_fewer_columns_first_row.native"
           , testCompare
             "code block"
             "docx/codeblock.docx"
@@ -429,8 +453,8 @@ tests = [ testGroup "document"
             "docx/track_changes_deletion_reject.native"
           , testCompareWithOpts def{readerTrackChanges=AllChanges}
             "keep insertion (all)"
-            "docx/track_changes_deletion.docx"
-            "docx/track_changes_deletion_all.native"
+            "docx/track_changes_insertion.docx"
+            "docx/track_changes_insertion_all.native"
           , testCompareWithOpts def{readerTrackChanges=AllChanges}
             "keep deletion (all)"
             "docx/track_changes_deletion.docx"
@@ -447,6 +471,26 @@ tests = [ testGroup "document"
             "move text (all)"
             "docx/track_changes_move.docx"
             "docx/track_changes_move_all.native"
+          , testCompareWithOpts def{readerTrackChanges=AllChanges}
+            "spaces at the edges of changes stay in the span (all)"
+            "docx/track_changes_edge_spaces.docx"
+            "docx/track_changes_edge_spaces_all.native"
+          , testCompareWithOpts def{readerTrackChanges=AcceptChanges}
+            "spaces at the edges of changes (accept)"
+            "docx/track_changes_edge_spaces.docx"
+            "docx/track_changes_edge_spaces_accept.native"
+          , testCompareWithOpts def{readerTrackChanges=RejectChanges}
+            "spaces at the edges of changes (reject)"
+            "docx/track_changes_edge_spaces.docx"
+            "docx/track_changes_edge_spaces_reject.native"
+          , testCompareWithOpts def{readerTrackChanges=AcceptChanges}
+            "paragraph marks in notes stay in their notes (accept)"
+            "docx/track_changes_paragraph_mark_in_note.docx"
+            "docx/track_changes_paragraph_mark_in_note_accept.native"
+          , testCompareWithOpts def{readerTrackChanges=RejectChanges}
+            "paragraph marks in notes stay in their notes (reject)"
+            "docx/track_changes_paragraph_mark_in_note.docx"
+            "docx/track_changes_paragraph_mark_in_note_reject.native"
           , testCompareWithOpts def{readerTrackChanges=AcceptChanges}
             "comments (accept -- no comments)"
             "docx/comments.docx"
@@ -497,6 +541,15 @@ tests = [ testGroup "document"
           [ testMediaBag
             "image extraction"
             "docx/image.docx"
+          , testMediaBag
+            "image inside textbox content populates media bag"
+            "docx/textbox_image.docx"
+          , testMediaBag
+            "image inside textbox content with duplicate encoding populates media bag"
+            "docx/textbox_image_duplicate_encoding.docx"
+          , testMediaBag
+            "image with textbox caption in same paragraph populates media bag"
+            "docx/image_with_textbox_caption.docx"
           ]
         , testGroup "custom styles"
           [ testCompare

@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE FlexibleContexts  #-}
 {-# LANGUAGE LambdaCase        #-}
@@ -31,14 +32,14 @@ import Text.Pandoc.Builder (Blocks, Inlines, Many(..))
 import Text.Pandoc.Class.PandocMonad (PandocMonad)
 import Text.Pandoc.Definition
 import Text.Pandoc.Options
-import Text.Pandoc.Shared (compactify, compactifyDL, safeRead)
+import Text.Pandoc.Shared (compactify, compactifyDL, safeRead, compactifyTable)
 
-import Control.Monad (foldM, guard, mzero, void)
+import Control.Monad ((<$!>), foldM, guard, mzero, void)
 import Data.Bifunctor (bimap)
-import Data.Char (isSpace)
+import Data.Char (isAlphaNum, isAsciiLower, isAsciiUpper, isDigit, isSpace)
 import Data.Default (Default)
 import Data.Functor (($>))
-import Data.List (find, foldl')
+import qualified Data.List as L
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.List.NonEmpty (nonEmpty)
@@ -68,24 +69,42 @@ meta = do
   runF meta' <$> getState
 
 blocks :: PandocMonad m => OrgParser m (F Blocks)
-blocks = mconcat <$> manyTill block (void (lookAhead headerStart) <|> eof)
+blocks = mconcat <$!> manyTill block (void (lookAhead headerStart) <|> eof)
 
 block :: PandocMonad m => OrgParser m (F Blocks)
-block = choice [ mempty <$ blanklines
-               , table
-               , orgBlock
-               , figure
-               , example
-               , genericDrawer
-               , include
-               , specialLine
-               , horizontalRule
-               , list
-               , latexFragment
-               , noteBlock
-               , rawOrgLine
-               , paraOrPlain
-               ] <?> "block"
+block = do
+  mbc <- peekChar
+  ((case mbc of
+      Just '\n' -> mempty <$ blanklines
+      Just '#'  -> table <|> dynamicBlock <|> orgBlock <|> figure <|> include
+                     <|> specialLine <|> rawOrgLine
+      Just '|'  -> table
+      Just '+'  -> table <|> list
+      Just '-'  -> horizontalRule <|> list
+      Just ':'  -> example <|> genericDrawer
+      Just '['  -> figure <|> noteBlock
+      Just '\\' -> latexFragment
+      Just c | c == ' ' || c == '\t' -> anyBlock
+             | isDigit c || isAsciiLower c || isAsciiUpper c -> list
+      _ -> mzero)
+    <|> paraOrPlain) <?> "block"
+ where
+  -- Most block starts may be preceded by spaces, so try everything.
+  anyBlock = choice [ mempty <$ blanklines
+                    , table
+                    , dynamicBlock
+                    , orgBlock
+                    , figure
+                    , example
+                    , genericDrawer
+                    , include
+                    , specialLine
+                    , horizontalRule
+                    , list
+                    , latexFragment
+                    , noteBlock
+                    , rawOrgLine
+                    ]
 
 
 -- | Parse a horizontal rule into a block element
@@ -115,7 +134,7 @@ attrFromBlockAttributes BlockAttributes{..} =
 
 stringyMetaAttribute :: Monad m => OrgParser m (Text, Text)
 stringyMetaAttribute = try $ do
-  metaLineStart *> notFollowedBy (stringAnyCase "begin_")
+  metaLineStart *> notFollowedBy (stringAnyCase "begin" *> oneOf ":_")
   attrName <- T.toLower <$> many1TillChar nonspaceChar (char ':')
   skipSpaces
   attrValue <- anyLine <|> ("" <$ newline)
@@ -129,9 +148,9 @@ blockAttributes :: PandocMonad m => OrgParser m BlockAttributes
 blockAttributes = try $ do
   kv <- many stringyMetaAttribute
   guard $ all (isBlockAttr . fst) kv
-  let caption = foldl' (appendValues "caption") Nothing kv
-  let kvAttrs = foldl' (appendValues "attr_html") Nothing kv
-  let name    = snd <$> find ((`elem` ["name", "label"]) . fst) (reverse kv)
+  let caption = L.foldl' (appendValues "caption") Nothing kv
+  let kvAttrs = L.foldl' (appendValues "attr_html") Nothing kv
+  let name    = snd <$> L.find ((`elem` ["name", "label"]) . fst) (reverse kv)
   caption' <- traverse (parseFromString inlines . (<> "\n")) caption
   kvAttrs' <- parseFromString keyValues . (<> "\n") $ fromMaybe mempty kvAttrs
   return BlockAttributes
@@ -161,7 +180,8 @@ keyValues = try $
   manyTill ((,) <$> key <*> value) newline
  where
    key :: Monad m => OrgParser m Text
-   key = try $ skipSpaces *> char ':' *> many1Char nonspaceChar
+   key = try $ skipSpaces *> char ':' *>
+           takeWhile1P (\c -> c /= ' ' && c /= '\t' && c /= '\n' && c /= '\r')
 
    value :: Monad m => OrgParser m Text
    value = skipSpaces *> manyTillChar anyChar endOfValue
@@ -188,7 +208,7 @@ orgBlock = try $ do
       "latex"     -> rawBlockLines (return . B.rawBlock (T.toLower blkType))
       "ascii"     -> rawBlockLines (return . B.rawBlock (T.toLower blkType))
       "example"   -> exampleBlock blockAttrs
-      "quote"     -> parseBlockLines (fmap B.blockQuote)
+      "quote"     -> \x -> ignHeaders *> parseBlockLines (fmap B.blockQuote) x
       "verse"     -> verseBlock
       "src"       -> codeBlock blockAttrs
       "note"      -> admonitionBlock "note" blockAttrs
@@ -200,21 +220,23 @@ orgBlock = try $ do
         -- case-sensitive checks
         case blkType of
           "abstract" -> metadataBlock
-          _ -> parseBlockLines $
-                   let (ident, classes, kv) = attrFromBlockAttributes blockAttrs
-                   in fmap $ B.divWith (ident, classes ++ [blkType], kv)
+          _ -> \bt -> do
+            params <- blockParameters
+            let (ident, classes, kv) = attrFromBlockAttributes blockAttrs
+                toDiv = (B.divWith (ident, classes ++ [blkType], kv <> params))
+            parseBlockLines (fmap toDiv) bt
  where
    blockHeaderStart :: Monad m => OrgParser m Text
    blockHeaderStart = try $ do
      skipSpaces
      metaLineStart
      stringAnyCase "begin_"
-     many1Char (satisfy (not . isSpace))
+     takeWhile1P (not . isSpace)
 
 admonitionBlock :: PandocMonad m
                 => Text -> BlockAttributes -> Text -> OrgParser m (F Blocks)
 admonitionBlock blockType blockAttrs rawtext = do
-  bls <- parseBlockLines id rawtext
+  bls <- ignHeaders *> parseBlockLines id rawtext
   let id' = fromMaybe mempty $ blockAttrName blockAttrs
   pure $ fmap
     (B.divWith (id', [blockType], []) .
@@ -228,14 +250,14 @@ exampleBlock blockAttrs _label = do
   newline
   content <- rawBlockContent "example"
   let id' = fromMaybe mempty $ blockAttrName blockAttrs
-  let codeBlck = B.codeBlockWith (id', "example":classes, kv) content
+  let codeBlck = B.codeBlockWith (id', classes, kv) content
   return . return $ codeBlck
 
 rawBlockLines :: Monad m => (Text   -> F Blocks) -> Text -> OrgParser m (F Blocks)
 rawBlockLines f blockType = ignHeaders *> (f <$> rawBlockContent blockType)
 
 parseBlockLines :: PandocMonad m => (F Blocks -> F Blocks) -> Text -> OrgParser m (F Blocks)
-parseBlockLines f blockType = ignHeaders *> (f <$> parsedBlockContent)
+parseBlockLines f blockType = (f <$> parsedBlockContent)
  where
    parsedBlockContent :: PandocMonad m => OrgParser m (F Blocks)
    parsedBlockContent = try $ do
@@ -244,8 +266,13 @@ parseBlockLines f blockType = ignHeaders *> (f <$> parsedBlockContent)
 
 -- | Read the raw string content of a block
 rawBlockContent :: Monad m => Text -> OrgParser m Text
-rawBlockContent blockType = try $ do
-  blkLines <- manyTill rawLine blockEnder
+rawBlockContent blockType = rawBlockContent' $
+   stringAnyCase ("#+end_" <> blockType)
+
+-- | Read the raw string content of a block
+rawBlockContent' :: Monad m => OrgParser m Text -> OrgParser m Text
+rawBlockContent' blockEnder = try $ do
+  blkLines <- manyTill rawLine (try $ skipSpaces <* blockEnder)
   tabStop <- getOption readerTabStop
   trimP <- orgStateTrimLeadBlkIndent <$> getState
   -- split lines into indentation/contents tuples
@@ -265,14 +292,15 @@ rawBlockContent blockType = try $ do
    rawLine :: Monad m => OrgParser m Text
    rawLine = try $ ("" <$ blankline) <|> anyLine
 
-   blockEnder :: Monad m => OrgParser m ()
-   blockEnder = try $ skipSpaces <* stringAnyCase ("#+end_" <> blockType)
-
+   -- Remove one comma from lines consisting of any number of commas
+   -- followed by "*" or "#+", like Emacs' org-unescape-code-in-region.
    commaEscaped suff = case T.uncons suff of
      Just (',', cs)
-       | "*"  <- T.take 1 cs -> cs
-       | "#+" <- T.take 2 cs -> cs
-     _                       -> suff
+       | isEscaped cs -> cs
+     _                -> suff
+    where
+     isEscaped cs = let cs' = T.dropWhile (== ',') cs
+                    in "*" `T.isPrefixOf` cs' || "#+" `T.isPrefixOf` cs'
 
 -- | Read but ignore all remaining block headers.
 ignHeaders :: Monad m => OrgParser m ()
@@ -308,6 +336,7 @@ verseBlock blockType = try $ do
 -- metadata under a key of the same name.
 metadataBlock :: PandocMonad m => Text -> OrgParser m (F Blocks)
 metadataBlock blockType = try $ do
+  ignHeaders
   content <- parseBlockLines id blockType
   meta'   <- orgStateMeta <$> getState
   updateState $ \st ->
@@ -419,7 +448,7 @@ genericSwitch c p = try $ do
 -- | Reads a line number switch option. The line number switch can be used with
 -- example and source blocks.
 lineNumberSwitch :: Monad m => OrgParser m (Char, Maybe Text, SwitchPolarity)
-lineNumberSwitch = genericSwitch 'n' (manyChar digit)
+lineNumberSwitch = genericSwitch 'n' (takeWhileP isDigit)
 
 blockOption :: Monad m => OrgParser m (Text, Text)
 blockOption = try $ do
@@ -431,13 +460,41 @@ orgParamValue :: Monad m => OrgParser m Text
 orgParamValue = try $
   skipSpaces
     *> notFollowedBy orgArgKey
-    *> ((char '"' *> manyChar (noneOf "\n\r\"") <* char '"') <|>
+    *> ((char '"' *> takeWhileP (`notElem` ("\n\r\"" :: [Char])) <* char '"') <|>
         noneOf "\n\r" `many1TillChar` endOfValue)
     <* skipSpaces
  where
   endOfValue = lookAhead $  try (skipSpaces <* oneOf "\n\r")
                         <|> try (skipSpaces1 <* orgArgKey)
 
+
+--
+-- Dynamic block (#+begin: ...  #+end:)
+--
+
+-- | Parses a Dynamic Block, i.e., a block delimited by #+BEGIN: and
+-- #+END:.
+dynamicBlock :: PandocMonad m => OrgParser m (F Blocks)
+dynamicBlock = try $ do
+  metaLineStart *> stringAnyCase "begin:" *> spaces
+  blockname <- optionMaybe orgArgWord
+  blockArgs <- blockParameters
+  contents <- do
+    raw <- rawBlockContent' $ metaLineStart *> stringAnyCase "end:"
+    parseFromString blocks (raw <> "\n")
+  let attr = ("", maybe [] (:[]) blockname, blockArgs)
+  return $ B.divWith attr <$> contents
+
+-- | Parse block arguments; in order, this tries to parse a Lisp-style
+-- argument list, a set of key-value pairs using /equals/, and as a
+-- fallback the whole line as a single /parameters/ argument.
+blockParameters :: PandocMonad m => OrgParser m [(Text, Text)]
+blockParameters = choice
+  [ try $ manyTill ((,) <$> orgArgKey <*> orgParamValue) newline
+  , try $ manyTill ((,) <$> (spaces *> orgArgWord <* char '=') <*> orgArgWord)
+                   newline
+  , (\x -> [ ("parameters", x) | not (T.null x)]) <$> (skipSpaces *> anyLine)
+  ]
 
 --
 -- Drawers
@@ -524,7 +581,7 @@ example = try $ returnF . exampleCode . T.unlines =<< many1 exampleLine
    exampleLine = try $ exampleLineStart *> anyLine
 
 exampleCode :: Text -> Blocks
-exampleCode = B.codeBlockWith ("", ["example"], [])
+exampleCode = B.codeBlockWith ("", [], [])
 
 
 --
@@ -545,7 +602,7 @@ include :: PandocMonad m => OrgParser m (F Blocks)
 include = try $ do
   metaLineStart <* stringAnyCase "include:" <* skipSpaces
   filename <- includeTarget
-  includeArgs <- many (try $ skipSpaces *> many1Char alphaNum)
+  includeArgs <- many (try $ skipSpaces *> takeWhile1P isAlphaNum)
   params <- keyValues
   blocksParser <- case includeArgs of
       ("example" : _) -> return $ pure . B.codeBlock <$> parseRaw
@@ -574,7 +631,7 @@ include = try $ do
     manyTill (noneOf "\n\r\t") (char '"')
 
   parseRaw :: PandocMonad m => OrgParser m Text
-  parseRaw = manyChar anyChar
+  parseRaw = takeWhileP (const True)
 
   blockFilter :: [(Text, Text)] -> [Block] -> [Block]
   blockFilter params blks =
@@ -667,8 +724,8 @@ table = try $ do
                                 pure $ B.simpleCaption . B.plain $ ils'
                     let attr = (fromMaybe mempty identMb, [],
                                  blockAttrKeyValues blockAttrs)
-                    pure $ B.tableWith attr capt cs th tb tf
-                  _ -> tbl   -- should not happen
+                    pure $ compactifyTable $ B.tableWith attr capt cs th tb tf
+                  _ -> compactifyTable <$> tbl   -- should not happen
               else mempty
 
 -- | A normal org table
@@ -684,7 +741,8 @@ orgToPandocTable (OrgTable colProps heads lns) =
   let totalWidth = if any (isJust . columnRelWidth) colProps
                    then Just . sum $ map (fromMaybe 1 . columnRelWidth) colProps
                    else Nothing
-  in B.tableWith nullAttr (Caption Nothing mempty)
+  in compactifyTable $
+     B.tableWith nullAttr (Caption Nothing mempty)
                  (map (convertColProp totalWidth) colProps)
                  (TableHead nullAttr $ toHeaderRow heads)
                  [TableBody nullAttr 0 [] $ map toRow lns]
@@ -710,7 +768,7 @@ tableContentRow = try $
 
 tableContentCell :: PandocMonad m => OrgParser m (F Blocks)
 tableContentCell = try $
-  fmap B.plain . trimInlinesF . mconcat <$> manyTill inline endOfCell
+  fmap B.plain . trimInlinesF . mconcat <$!> manyTill inline endOfCell
 
 tableAlignRow :: Monad m => OrgParser m OrgTableRow
 tableAlignRow = try $ do
@@ -728,7 +786,7 @@ columnPropertyCell = emptyOrgCell <|> propCell <?> "alignment info"
                  <$> (skipSpaces
                       *> char '<'
                       *> optionMaybe tableAlignFromChar)
-                 <*> (optionMaybe (many1Char digit >>= safeRead)
+                 <*> (optionMaybe (takeWhile1P isDigit >>= safeRead)
                       <* char '>'
                       <* emptyOrgCell)
 
@@ -748,8 +806,10 @@ endOfCell = try $ char '|' <|> lookAhead newline
 
 rowsToTable :: [OrgTableRow]
             -> F OrgTable
-rowsToTable = foldM rowToContent emptyTable
+rowsToTable = fmap unreverseRows . foldM rowToContent emptyTable
  where emptyTable = OrgTable mempty mempty mempty
+       -- Rows are accumulated in reverse order (see 'appendToBody').
+       unreverseRows tbl = tbl{ orgTableRows = reverse (orgTableRows tbl) }
 
 normalizeTable :: OrgTable -> OrgTable
 normalizeTable (OrgTable colProps heads rows) =
@@ -787,10 +847,9 @@ rowToContent tbl row =
    appendToBody :: F [Blocks] -> F OrgTable
    appendToBody frow = do
      newRow <- frow
-     let oldRows = orgTableRows tbl
-     -- NOTE: This is an inefficient O(n) operation.  This should be changed
-     -- if performance ever becomes a problem.
-     return tbl{ orgTableRows = oldRows ++ [newRow] }
+     -- Rows are prepended to avoid quadratic behavior on long tables;
+     -- the final list is reversed in 'rowsToTable'.
+     return tbl{ orgTableRows = newRow : orgTableRows tbl }
 
 
 --
@@ -823,7 +882,7 @@ latexFragment = try $ do
 noteBlock :: PandocMonad m => OrgParser m (F Blocks)
 noteBlock = try $ do
   ref <- noteMarker <* skipSpaces <* updateLastPreCharPos
-  content <- mconcat <$> many1Till block endOfFootnote
+  content <- mconcat <$!> many1Till block endOfFootnote
   addToNotesTable (ref, content)
   return mempty
  where

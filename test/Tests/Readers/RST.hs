@@ -217,8 +217,50 @@ tests = [ "line block with blank line" =:
           , "bare URI parsing disabled inside emphasis (#4561)" =:
             "*http://location*" =?>
             para (emph (text "http://location"))
+          , "bare URI and email address in angle brackets" =:
+            "See <https://example.com> or <jane-doe@example.com>." =?>
+            para ("See <" <> link "https://example.com" "" "https://example.com" <>
+                  "> or <" <>
+                  link "mailto:jane-doe@example.com" "" "jane-doe@example.com" <>
+                  ">.")
+          , "inline markup after a colon, a slash or a quote" =:
+            "key:*a* path/*b* \"*c*\"" =?>
+            para ("key:" <> emph "a" <> " path/" <> emph "b" <> " \"" <>
+                  emph "c" <> "\"")
+          , "quoted start-strings are not inline markup" =:
+            "(*) and (*), [*] and [*], \"*\" or \"x*\"" =?>
+            para (text "(*) and (*), [*] and [*], \"*\" or \"x*\"")
           , "include newlines" =:
             "**before\nafter**" =?>
             para (strong (text "before\nafter"))
+          , "bare reference reusing a named target resolves correctly" =:
+            T.unlines
+              [ ".. _target:"
+              , ""
+              , "See `alias <target_>`_ and again alias_."
+              ] =?>
+            divWith ("target",[],[])
+              (para ("See " <> link "#target" "" "alias" <> " and again " <>
+                     link "#target" "" "alias" <> "."))
+          , "self-referencing named target does not loop forever" =:
+            "See `a <a_>`_." =?>
+            para ("See " <> link "##REF##a" "" "a" <> ".")
+          , "reference to internal target embedded in a substitution" =:
+            T.unlines
+              [ ".. _target:"
+              , ""
+              , "See |sub|."
+              , ""
+              , ".. |sub| replace:: `text <target_>`_"
+              ] =?>
+            divWith ("target",[],[])
+              (para ("See " <> link "#target" "" "text" <> "."))
+          , "circular substitution does not loop forever" =:
+            T.unlines
+              [ ".. |a| replace:: |a|"
+              , ""
+              , "Test |a| here."
+              ] =?>
+            para ("Test " <> spanWith ("",[],[]) "|a|" <> " here.")
           ]
         ]

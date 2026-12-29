@@ -29,7 +29,7 @@ import Text.Pandoc.Readers.LaTeX (readLaTeX)
 import Text.Pandoc.Extensions (Extension(..), extensionsFromList)
 import Text.Pandoc.Options (ReaderOptions(..), WriterOptions)
 import Text.Pandoc.Error (PandocError)
-import Text.Pandoc.Shared (stringify)
+import Text.Pandoc.Shared (stringify, stringifyInlines)
 import Text.Pandoc.Writers.LaTeX (writeLaTeX)
 import Text.Pandoc.Class (runPure)
 import qualified Text.Pandoc.Walk       as Walk
@@ -52,7 +52,8 @@ import qualified Data.Sequence          as Seq
 import           Data.Char              (isAlphaNum, isDigit, isLetter,
                                          isUpper, toLower, toUpper,
                                          isLower, isPunctuation, isSpace)
-import           Data.List              (foldl', intercalate, intersperse)
+import           Data.List              (intercalate, intersperse)
+import qualified Data.List as L
 import           Safe                   (readMay)
 import           Text.Printf            (printf)
 import           Text.DocLayout         (literal, hsep, nest, hang, Doc(..),
@@ -117,7 +118,7 @@ writeBibtexString opts variant mblang ref =
       "manuscript"        -> "unpublished"
       "graphic"           | variant == Biblatex -> "artwork"
       "song"              | variant == Biblatex -> "music"
-      "legal_case"        | variant == Biblatex -> "jurisdictionN"
+      "legal_case"        | variant == Biblatex -> "jurisdiction"
       "legislation"       | variant == Biblatex -> "legislation"
       "treaty"            | variant == Biblatex -> "legal"
       "personal_communication" | variant == Biblatex -> "letter"
@@ -187,6 +188,7 @@ writeBibtexString opts variant mblang ref =
            , "annote"
            , "url" -- not officially supported, but supported by
                    -- some styles (#8287)
+           , "doi"
            ]
 
   valToInlines (TextVal t) = B.text t
@@ -260,7 +262,7 @@ writeBibtexString opts variant mblang ref =
 
   getVariable v = lookupVariable (toVariable v) ref
 
-  getVariableAsText v = (stringify . valToInlines) <$> getVariable v
+  getVariableAsText v = (stringifyInlines . valToInlines) <$> getVariable v
 
   getYear val =
     case val of
@@ -338,7 +340,7 @@ writeBibtexString opts variant mblang ref =
 
   getContentsFor x = getVariable x >>=
     if isURL x
-       then Just . literal . stringify . valToInlines
+       then Just . literal . stringifyInlines . valToInlines
        else toLaTeX .
             (if x == "title"
                 then titlecase
@@ -379,7 +381,7 @@ itemToReference locale variant item = do
     -- hyphenation:
     let getLangId = do
              langid <- T.strip . T.toLower <$> getRawField "langid"
-             idopts <- T.strip . T.toLower . stringify <$>
+             idopts <- T.strip . T.toLower . stringifyInlines <$>
                            getField "langidopts" <|> return ""
              case (langid, idopts) of
                   ("english","variant=british")    -> return "british"
@@ -475,12 +477,12 @@ itemToReference locale variant item = do
     subtitle' <- (guard isPeriodical >> getTitle "issuesubtitle")
                   <|> (guard hasMaintitle >>
                        guard (not isChapterlike) >>
-                       getTitle "mainsubtitle")
+                       getTitle "mainsubtitle" <|> return mempty)
                   <|> getTitle "subtitle"
                   <|> return mempty
     titleaddon' <- (guard hasMaintitle >>
                      guard (not isChapterlike) >>
-                     getTitle "maintitleaddon")
+                     getTitle "maintitleaddon" <|> return mempty)
                     <|> getTitle "titleaddon"
                     <|> return mempty
 
@@ -821,7 +823,7 @@ bibComment :: BibParser ()
 bibComment = do
   cistring "comment"
   spaces'
-  void inBraces <|> bibSkip <|> return ()
+  void inBraces
 
 bibPreamble :: BibParser ()
 bibPreamble = do
@@ -840,14 +842,11 @@ bibString = do
   updateState (\(l,m) -> (l, Map.insert k v m))
   return ()
 
-take1WhileP :: Monad m => (Char -> Bool) -> ParsecT Sources u m Text
-take1WhileP f = T.pack <$> many1 (satisfy f)
-
 inBraces :: BibParser Text
 inBraces = do
   char '{'
   res <- manyTill
-         (  take1WhileP (\c -> c /= '{' && c /= '}' && c /= '\\')
+         (  takeWhile1P (\c -> c /= '{' && c /= '}' && c /= '\\')
         <|> (char '\\' >> T.cons '\\' . T.singleton <$> anyChar)
         <|> (braced <$> inBraces)
          ) (char '}')
@@ -860,14 +859,14 @@ inQuotes :: BibParser Text
 inQuotes = do
   char '"'
   T.concat <$> manyTill
-             ( take1WhileP (\c -> c /= '{' && c /= '"' && c /= '\\')
+             ( takeWhile1P (\c -> c /= '{' && c /= '"' && c /= '\\')
                <|> (char '\\' >> T.cons '\\' . T.singleton <$> anyChar)
                <|> braced <$> inBraces
             ) (char '"')
 
 fieldName :: BibParser Text
 fieldName = resolveAlias . T.toLower
-  <$> take1WhileP (\c ->
+  <$> takeWhile1P (\c ->
          isAlphaNum c || c == '-' || c == '_' || c == ':' || c == '+')
 
 isBibtexKeyChar :: Char -> Bool
@@ -881,11 +880,11 @@ bibItem :: BibParser Item
 bibItem = do
   char '@'
   pos <- getPosition
-  enttype <- T.toLower <$> take1WhileP isLetter
+  enttype <- T.toLower <$> takeWhile1P isLetter
   spaces'
   char '{'
   spaces'
-  entid <- take1WhileP isBibtexKeyChar
+  entid <- takeWhile1P isBibtexKeyChar
   spaces'
   char ','
   spaces'
@@ -911,7 +910,7 @@ resolveAlias "primaryclass" = "eprintclass"
 resolveAlias s = s
 
 rawWord :: BibParser Text
-rawWord = take1WhileP isAlphaNum
+rawWord = takeWhile1P isAlphaNum
 
 expandString :: BibParser Text
 expandString = do
@@ -1037,17 +1036,17 @@ fixLeadingDash t = case T.uncons t of
 
 getOldDate :: Text -> Bib Date
 getOldDate prefix = do
-  year' <- (readMay . T.unpack . fixLeadingDash . stringify
+  year' <- (readMay . T.unpack . fixLeadingDash . stringifyInlines
               <$> getField (prefix <> "year")) <|> return Nothing
   month' <- (parseMonth <$> getRawField (prefix <> "month"))
             <|> return Nothing
   day' <- (readMay . T.unpack <$> getRawField (prefix <> "day"))
           <|> return Nothing
-  endyear' <- (readMay . T.unpack . fixLeadingDash . stringify
+  endyear' <- (readMay . T.unpack . fixLeadingDash . stringifyInlines
               <$> getField (prefix <> "endyear")) <|> return Nothing
-  endmonth' <- (parseMonth . stringify
+  endmonth' <- (parseMonth . stringifyInlines
                  <$> getField (prefix <> "endmonth")) <|> return Nothing
-  endday' <- (readMay . T.unpack . stringify <$>
+  endday' <- (readMay . T.unpack . stringifyInlines <$>
                  getField (prefix <> "endday")) <|> return Nothing
   let toDateParts (y', m', d') =
               DateParts $
@@ -1115,7 +1114,7 @@ toLiteralList [Plain xs] = toLiteralList [Para xs]
 toLiteralList _ = mzero
 
 concatWith :: Char -> [Inlines] -> Inlines
-concatWith sep = foldl' go mempty
+concatWith sep = L.foldl' go mempty
   where go :: Inlines -> Inlines -> Inlines
         go accum s
           | s == mempty = accum
@@ -1208,7 +1207,7 @@ getTypeAndGenre = do
              | otherwise         -> "article-journal"
            "book"                -> "book"
            "booklet"             -> "pamphlet"
-           "bookinbook"          -> "chapter"
+           "bookinbook"          -> "book"
            "collection"          -> "book"
            "dataset"             -> "dataset"
            "electronic"          -> "webpage"

@@ -18,15 +18,18 @@ Type machinery and code for extraction and manipulation of docx styles
 
 module Text.Pandoc.Readers.Docx.Parse.Styles (
     CharStyleId(..)
-  , CharStyle
+  , CharStyle(..)
   , ParaStyleId(..)
   , ParStyle(..)
+  , TableStyleId(..)
+  , TableStyle
   , ParIndentation(..)
   , RunStyle(..)
   , HasStyleName
   , StyleName
   , ParaStyleName
   , CharStyleName
+  , TableStyleName
   , FromStyleName
   , VertAlign(..)
   , StyleId
@@ -34,7 +37,6 @@ module Text.Pandoc.Readers.Docx.Parse.Styles (
   , archiveToStyles'
   , getStyleId
   , getStyleName
-  , cStyleData
   , fromStyleName
   , fromStyleId
   , stringToInteger
@@ -55,17 +57,20 @@ import Data.Text (Text)
 import Data.Maybe
 import Data.Coerce
 import Text.Pandoc.Readers.Docx.Util
-import qualified Text.Pandoc.UTF8 as UTF8
-import Text.Pandoc.XML.Light
+import Text.Pandoc.XML.Compact.Element
 
 newtype CharStyleId   = CharStyleId T.Text
   deriving (Show, Eq, Ord, IsString, FromStyleId)
 newtype ParaStyleId   = ParaStyleId T.Text
   deriving (Show, Eq, Ord, IsString, FromStyleId)
+newtype TableStyleId   = TableStyleId T.Text
+  deriving (Show, Eq, Ord, IsString, FromStyleId)
 
 newtype CharStyleName = CharStyleName CIString
   deriving (Show, Eq, Ord, IsString, FromStyleName)
 newtype ParaStyleName = ParaStyleName CIString
+  deriving (Show, Eq, Ord, IsString, FromStyleName)
+newtype TableStyleName = TableStyleName CIString
   deriving (Show, Eq, Ord, IsString, FromStyleName)
 
 -- Case-insensitive comparisons
@@ -103,24 +108,25 @@ data CharStyle = CharStyle { cStyleId   :: CharStyleId
                            , cStyleData :: RunStyle
                            } deriving (Show)
 
-data RunStyle = RunStyle { isBold       :: Maybe Bool
-                         , isBoldCTL    :: Maybe Bool
-                         , isItalic     :: Maybe Bool
-                         , isItalicCTL  :: Maybe Bool
-                         , isSmallCaps  :: Maybe Bool
-                         , isStrike     :: Maybe Bool
-                         , isRTL        :: Maybe Bool
-                         , isForceCTL   :: Maybe Bool
-                         , rHighlight   :: Maybe Text
-                         , rVertAlign   :: Maybe VertAlign
-                         , rUnderline   :: Maybe Text
-                         , rParentStyle :: Maybe CharStyle
+data RunStyle = RunStyle { isBold         :: !(Maybe Bool)
+                         , isBoldCTL      :: !(Maybe Bool)
+                         , isItalic       :: !(Maybe Bool)
+                         , isItalicCTL    :: !(Maybe Bool)
+                         , isSmallCaps    :: !(Maybe Bool)
+                         , isStrike       :: !(Maybe Bool)
+                         , isDoubleStrike :: !(Maybe Bool)
+                         , isRTL          :: !(Maybe Bool)
+                         , isForceCTL     :: !(Maybe Bool)
+                         , rHighlight     :: !(Maybe Text)
+                         , rVertAlign     :: !(Maybe VertAlign)
+                         , rUnderline     :: !(Maybe Text)
+                         , rParentStyle   :: !(Maybe CharStyle)
                          }
                 deriving Show
 
-data ParIndentation = ParIndentation { leftParIndent    :: Maybe Integer
-                                     , rightParIndent   :: Maybe Integer
-                                     , hangingParIndent :: Maybe Integer}
+data ParIndentation = ParIndentation { leftParIndent    :: !(Maybe Integer)
+                                     , rightParIndent   :: !(Maybe Integer)
+                                     , hangingParIndent :: !(Maybe Integer)}
                       deriving Show
 
 data ParStyle = ParStyle { headingLev    :: Maybe (ParaStyleName, Int)
@@ -132,6 +138,10 @@ data ParStyle = ParStyle { headingLev    :: Maybe (ParaStyleName, Int)
                          }
                     deriving Show
 
+data TableStyle = TableStyle { tStyleName  :: TableStyleName
+                             , tStyleId  :: TableStyleId }
+                    deriving Show
+
 defaultRunStyle :: RunStyle
 defaultRunStyle = RunStyle { isBold = Nothing
                            , isBoldCTL = Nothing
@@ -139,6 +149,7 @@ defaultRunStyle = RunStyle { isBold = Nothing
                            , isItalicCTL = Nothing
                            , isSmallCaps = Nothing
                            , isStrike = Nothing
+                           , isDoubleStrike = Nothing
                            , isRTL = Nothing
                            , isForceCTL = Nothing
                            , rHighlight = Nothing
@@ -148,36 +159,24 @@ defaultRunStyle = RunStyle { isBold = Nothing
                            }
 
 archiveToStyles'
-  :: (Ord k1, Ord k2, ElemToStyle a1, ElemToStyle a2)
-  => (a1 -> k1) -> (a2 -> k2) -> Archive -> (M.Map k1 a1, M.Map k2 a2)
-archiveToStyles' conv1 conv2 zf =
+  :: (Ord k1, Ord k2, Ord k3, ElemToStyle a1, ElemToStyle a2, ElemToStyle a3)
+  => (a1 -> k1) -> (a2 -> k2) -> (a3 -> k3)
+  -> Archive -> (M.Map k1 a1, M.Map k2 a2, M.Map k3 a3)
+archiveToStyles' conv1 conv2 conv3 zf =
   case findEntryByPath "word/styles.xml" zf of
-    Nothing -> (M.empty, M.empty)
+    Nothing -> (M.empty, M.empty, M.empty)
     Just entry ->
-      case parseXMLElement . UTF8.toTextLazy . fromEntry $ entry of
-        Left _ -> (M.empty, M.empty)
+      case parseXMLElementFromBytes . fromEntry $ entry of
+        Left _ -> (M.empty, M.empty, M.empty)
         Right styElem ->
           let namespaces = elemToNameSpaces styElem
           in
            ( M.fromList $ map (\r -> (conv1 r, r)) $
                buildBasedOnList namespaces styElem Nothing,
              M.fromList $ map (\p -> (conv2 p, p)) $
-               buildBasedOnList namespaces styElem Nothing)
-
-isBasedOnStyle :: (ElemToStyle a, FromStyleId (StyleId a)) => NameSpaces -> Element -> Maybe a -> Bool
-isBasedOnStyle ns element parentStyle
-  | isElem ns "w" "style" element
-  , Just styleType <- findAttrByName ns "w" "type" element
-  , styleType == cStyleType parentStyle
-  , Just basedOnVal <- findChildByName ns "w" "basedOn" element >>=
-                       findAttrByName ns "w" "val"
-  , Just ps <- parentStyle = basedOnVal == fromStyleId (getStyleId ps)
-  | isElem ns "w" "style" element
-  , Just styleType <- findAttrByName ns "w" "type" element
-  , styleType == cStyleType parentStyle
-  , Nothing <- findChildByName ns "w" "basedOn" element
-  , Nothing <- parentStyle = True
-  | otherwise = False
+               buildBasedOnList namespaces styElem Nothing,
+             M.fromList $ map (\p -> (conv3 p, p)) $
+               buildBasedOnList namespaces styElem Nothing )
 
 class HasStyleId a => ElemToStyle a where
   cStyleType  :: Maybe a -> Text
@@ -223,19 +222,50 @@ instance HasStyleName ParStyle where
   type StyleName ParStyle = ParaStyleName
   getStyleName = pStyleName
 
-getStyleChildren :: (ElemToStyle a) => NameSpaces -> Element -> Maybe a -> [a]
-getStyleChildren ns element parentStyle
-  | isElem ns "w" "styles" element =
-    mapMaybe (\e -> elemToStyle ns e parentStyle) $
-    filterChildren (\e' -> isBasedOnStyle ns e' parentStyle) element
-  | otherwise = []
+instance ElemToStyle TableStyle where
+  cStyleType _ = "table"
+  elemToStyle ns element parentStyle
+    | isElem ns "w" "style" element
+    , Just "table" <- findAttrByName ns "w" "type" element
+    = elemToTableStyleData ns element parentStyle
+    | otherwise = Nothing
 
+instance HasStyleId TableStyle where
+  type StyleId TableStyle = TableStyleId
+  getStyleId = tStyleId
+
+instance HasStyleName TableStyle where
+  type StyleName TableStyle = TableStyleName
+  getStyleName = tStyleName
+
+-- | The styles of a type in a @w:styles@ element: those based on the
+-- given style, or not based on any if it is 'Nothing', followed by those
+-- based on them, and so on.
 buildBasedOnList :: (ElemToStyle a) => NameSpaces -> Element -> Maybe a -> [a]
-buildBasedOnList ns element rootStyle =
-  case getStyleChildren ns element rootStyle of
-    [] -> []
-    stys -> stys ++
-            concatMap (buildBasedOnList ns element . Just) stys
+buildBasedOnList ns element rootStyle = go rootStyle
+ where
+  go parentStyle =
+    case mapMaybe (\e -> elemToStyle ns e parentStyle)
+           (M.findWithDefault []
+              (fromStyleId . getStyleId <$> parentStyle) byBasedOn) of
+      [] -> []
+      stys -> stys ++ concatMap (go . Just) stys
+  -- The w:style elements of the type, in document order, by the id of
+  -- the style they are based on ('Nothing' if none), found once rather
+  -- than for each parent style. A w:basedOn without a w:val excludes
+  -- the style.
+  byBasedOn
+    | isElem ns "w" "styles" element =
+        M.fromListWith (flip (++))
+          [ (basedOn, [e])
+          | e <- elChildren element
+          , isElem ns "w" "style" e
+          , findAttrByName ns "w" "type" e == Just (cStyleType rootStyle)
+          , Just basedOn <-
+              [ case findChildByName ns "w" "basedOn" e of
+                  Nothing -> Just Nothing
+                  Just b -> Just <$> findAttrByName ns "w" "val" b ] ]
+    | otherwise = M.empty
 
 stringToInteger :: Text -> Maybe Integer
 stringToInteger s = case Data.Text.Read.decimal s of
@@ -275,6 +305,7 @@ elemToRunStyle ns element parentStyle
       , isItalicCTL = checkOnOff ns rPr (elemName ns "w" "iCs")
       , isSmallCaps = checkOnOff ns rPr (elemName ns "w" "smallCaps")
       , isStrike = checkOnOff ns rPr (elemName ns "w" "strike")
+      , isDoubleStrike = checkOnOff ns rPr (elemName ns "w" "dstrike")
       , isRTL = checkOnOff ns rPr (elemName ns "w" "rtl")
       , isForceCTL = checkOnOff ns rPr (elemName ns "w" "cs")
       , rHighlight =
@@ -350,3 +381,14 @@ elemToParStyleData ns element parentStyle
       , pStyleId = ParaStyleId styleId
       }
 elemToParStyleData _ _ _ = Nothing
+
+elemToTableStyleData :: NameSpaces
+                     -> Element -> Maybe TableStyle -> Maybe TableStyle
+elemToTableStyleData ns element _parentStyle
+  | Just styleId <- findAttrByName ns "w" "styleId" element
+  , Just styleName <- getElementStyleName ns element
+  = Just $ TableStyle
+      { tStyleName = styleName
+      , tStyleId = TableStyleId styleId
+      }
+elemToTableStyleData _ _ _ = Nothing

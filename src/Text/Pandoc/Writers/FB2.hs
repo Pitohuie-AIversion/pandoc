@@ -27,18 +27,17 @@ import Data.Either (lefts, rights)
 import Data.List (intercalate)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Encoding as TE
 import Text.Pandoc.URI (urlEncode, isURI)
-import Text.Pandoc.XML.Light as X
+import Text.Pandoc.XML.Tree as X
 import Text.Pandoc.Class.PandocMonad (PandocMonad, report)
 import qualified Text.Pandoc.Class.PandocMonad as P
 import Text.Pandoc.Definition
 import Text.Pandoc.Error (PandocError(..))
 import Text.Pandoc.Logging
-import Text.Pandoc.Options (HTMLMathMethod (..), WriterOptions (..), def)
+import Text.Pandoc.Options (MathMethod (..), WriterOptions (..), def)
 import Text.Pandoc.Shared (blocksToInlines, capitalize, orderedListMarkers,
-                           makeSections, tshow, stringify)
+                           makeSections, tshow, stringifyInlines)
 import Text.Pandoc.Walk (walk)
 import Text.Pandoc.Writers.Shared (lookupMetaString, toLegacyTable,
                                    ensureValidXmlIdentifiers)
@@ -118,7 +117,7 @@ description meta' = do
         im <- insertImage InlineImage img
         return [el "coverpage" im]
   coverpage <- case lookupMeta "cover-image" meta' of
-                    Just (MetaInlines ils) -> coverimage (stringify ils)
+                    Just (MetaInlines ils) -> coverimage (stringifyInlines ils)
                     Just (MetaString s) -> coverimage s
                     _       -> return []
   return $ el "description"
@@ -311,7 +310,7 @@ blockToXml (CodeBlock _ s) = return . spaceBeforeAfter .
 blockToXml (RawBlock f str) =
   if f == Format "fb2"
     then
-      case parseXMLContents (TL.fromStrict str) of
+      case parseXMLContents str of
          Left msg  -> throwError $ PandocXMLError "" msg
          Right nds -> return nds
     else return []
@@ -454,7 +453,7 @@ toXml (Note bs) = do
 
 insertMath :: PandocMonad m => ImageMode -> Text -> FBM m [Content]
 insertMath immode formula = do
-  htmlMath <- fmap (writerHTMLMathMethod . writerOptions) get
+  htmlMath <- fmap (writerMathMethod . writerOptions) get
   case htmlMath of
     WebTeX url -> do
        let alt = [Code nullAttr formula]

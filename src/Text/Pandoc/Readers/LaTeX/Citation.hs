@@ -10,11 +10,12 @@ import Text.Pandoc.Class
 import Text.Pandoc.Readers.LaTeX.Parsing
 import Text.Pandoc.Builder as B
 import qualified Data.Map as M
+import Data.Maybe (fromMaybe)
+import Text.Pandoc.TeX (Tok (..), TokType (..))
 import Data.Text (Text)
+import qualified Data.Text as T
 import Control.Applicative ((<|>), optional, many)
 import Control.Monad (mzero)
-import Control.Monad.Trans (lift)
-import Control.Monad.Except (throwError)
 import Text.Pandoc.Parsing hiding (blankline, many, mathDisplay, mathInline,
                             optional, space, spaces, withRaw, (<|>))
 
@@ -94,13 +95,16 @@ addSuffix _ _ = []
 
 simpleCiteArgs :: forall m . PandocMonad m => LP m Inlines -> LP m [Citation]
 simpleCiteArgs inline = try $ do
+  -- apacite: \cite<prefix>[suffix]{key}
+  angled <- optionMaybe $ toList <$> angleOpt
   first  <- optionMaybe $ toList <$> opt
   second <- optionMaybe $ toList <$> opt
   keys <- try $ bgroup *> manyTill citationLabel egroup
-  let (pre, suf) = case (first  , second ) of
-        (Just s , Nothing) -> (mempty, s )
-        (Just s , Just t ) -> (s , t )
-        _                  -> (mempty, mempty)
+  let (pre, suf) = case (angled, first  , second ) of
+        (Just p , s      , _      ) -> (p, fromMaybe mempty s)
+        (_      , Just s , Nothing) -> (mempty, s )
+        (_      , Just s , Just t ) -> (s , t )
+        _                           -> (mempty, mempty)
       conv k = Citation { citationId      = k
                         , citationPrefix  = []
                         , citationSuffix  = []
@@ -110,29 +114,37 @@ simpleCiteArgs inline = try $ do
                         }
   return $ addPrefix pre $ addSuffix suf $ map conv keys
  where
+  angleOpt :: PandocMonad m => LP m Inlines
+  angleOpt = do
+    toks <- try (sp *> symbol '<' *> manyTill anyTok (symbol '>') <* sp)
+    parseFromToks (mconcat <$> many inline) toks
   opt :: PandocMonad m => LP m Inlines
   opt = do
-    toks <- try (sp *> bracketedToks <* sp)
-    -- now parse the toks as inlines
-    st <- getState
-    parsed <- lift $
-      runParserT (mconcat <$> many inline) st "bracketed option"
-       (TokStream False toks)
-    case parsed of
-      Right result -> return result
-      Left e       -> throwError $ fromParsecError (toSources toks) e
+    toks <- try (bracketedToks <* sp)
+    -- now parse the toks as inlines; parseFromToks preserves any
+    -- state changes (e.g. macro definitions), since an optional
+    -- argument is not a TeX group
+    parseFromToks (mconcat <$> many inline) toks
 
 
 
 citationLabel :: PandocMonad m => LP m Text
 citationLabel  = do
   sp
-  untokenize <$>
-    (many1 (satisfyTok isWordTok <|> symbolIn bibtexKeyChar)
-          <* sp
-          <* optional (symbol ',')
-          <* sp)
-  where bibtexKeyChar = ".:;?!`'()/*@_+=-&[]" :: [Char]
+  parts <- many1 ((Left <$> try bracedNoSp) <|> (Right <$> satisfyTok isKeyTok))
+  sp
+  optional (symbol ',')
+  sp
+  -- as in LaTeX, the braces around a whole key are removed:
+  return $ case parts of
+    [Left toks] -> untokenize toks
+    _ -> T.concat $ map (either braces (untokenize . (:[]))) parts
+  where
+    braces toks = "{" <> untokenize toks <> "}"
+    -- a key may contain any character but a comma, a space or a brace:
+    isKeyTok (Tok _ Word _) = True
+    isKeyTok (Tok _ Symbol t) = t `notElem` [",", "{", "}"]
+    isKeyTok _ = False
 
 cites :: PandocMonad m
       => LP m Inlines -> CitationMode -> Bool -> LP m [Citation]

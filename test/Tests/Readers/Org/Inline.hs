@@ -28,6 +28,10 @@ tests =
       "Hello, World" =?>
       para (spcSep [ "Hello,", "World" ])
 
+  , "Tabs separate words" =:
+      "Hello,\tWorld\t/Planet/" =?>
+      para (spcSep [ "Hello,", "World", emph "Planet" ])
+
   , "Emphasis" =:
       "/Planet Punk/" =?>
       para (emph . spcSep $ ["Planet", "Punk"])
@@ -111,6 +115,14 @@ tests =
   , "Linebreak" =:
       "line \\\\ \nbreak" =?>
       para ("line" <> linebreak <> "break")
+
+  , "Bare backslash" =:
+      "a \\ b" =?>
+      para ("a" <> space <> "\\" <> space <> "b")
+
+  , "Unclosed LaTeX environment" =:
+      "\\begin{align} more text" =?>
+      para ("\\begin{align}" <> space <> "more" <> space <> "text")
 
   , "Inline note" =:
       "[fn::Schreib mir eine E-Mail]" =?>

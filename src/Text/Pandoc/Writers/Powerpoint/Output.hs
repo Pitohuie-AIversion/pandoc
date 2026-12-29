@@ -28,6 +28,7 @@ import Control.Monad.Reader
 import Control.Monad.State
     ( StateT, gets, modify, evalStateT )
 import Codec.Archive.Zip
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.List (intercalate, stripPrefix, nub, union, isPrefixOf, intersperse)
 import Data.Bifunctor (bimap)
 import Data.CaseInsensitive (CI)
@@ -44,9 +45,9 @@ import Data.Time.Clock (UTCTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds, posixSecondsToUTCTime)
 import Data.Traversable (for)
 import System.FilePath.Posix (splitDirectories, splitExtension, takeExtension, takeFileName)
-import Text.Pandoc.XML.Light as XML
+import Text.Pandoc.XML.Tree as XML
+import qualified Text.Pandoc.XML.Compact.Element as CE
 import Text.Pandoc.Definition
-import qualified Text.Pandoc.UTF8 as UTF8
 import Text.Pandoc.Class.PandocMonad (PandocMonad)
 import Text.Pandoc.Error (PandocError(..))
 import qualified Text.Pandoc.Class.PandocMonad as P
@@ -57,6 +58,7 @@ import qualified Data.ByteString.Lazy as BL
 import Text.Pandoc.Writers.Shared (metaToContext)
 import Text.Pandoc.Writers.OOXML
 import qualified Data.Map as M
+import qualified Data.Set as Set
 import Data.Maybe (mapMaybe, listToMaybe, fromMaybe, maybeToList, catMaybes, isJust)
 import Text.Pandoc.ImageSize
 import Control.Applicative ((<|>))
@@ -67,7 +69,7 @@ import Text.TeXMath
 import Text.Pandoc.Logging (LogMessage(PowerpointTemplateWarning))
 import Text.Pandoc.Writers.Math (convertMath)
 import Text.Pandoc.Writers.Powerpoint.Presentation
-import Text.Pandoc.Shared (tshow, stringify)
+import Text.Pandoc.Shared (tshow, stringify, stringifyInlines)
 import Skylighting (fromColor)
 
 -- |The 'EMU' type is used to specify sizes in English Metric Units.
@@ -99,7 +101,7 @@ getPresentationSize refArchive distArchive = do
   entry <- findEntryByPath "ppt/presentation.xml" refArchive  `mplus`
            findEntryByPath "ppt/presentation.xml" distArchive
   presElement <- either (const Nothing) return $
-                   parseXMLElement $ UTF8.toTextLazy $ fromEntry entry
+                   parseXMLElementFromBytes $ fromEntry entry
   let ns = elemToNameSpaces presElement
   sldSize <- findChild (elemName ns "p" "sldSz") presElement
   cxS <- findAttr (QName "cx" Nothing Nothing) sldSize
@@ -131,6 +133,9 @@ data WriterEnv = WriterEnv { envRefArchive :: Archive
                            , envInSpeakerNotes :: Bool
                            , envSlideLayouts :: Maybe SlideLayouts
                            , envOtherStyleIndents :: Maybe Indents
+                           -- The parsed slide master, cached to avoid
+                           -- re-parsing it for every slide.
+                           , envMaster :: Maybe Element
                            }
                  deriving (Show)
 
@@ -151,6 +156,7 @@ instance Default WriterEnv where
                   , envInSpeakerNotes = False
                   , envSlideLayouts = Nothing
                   , envOtherStyleIndents = Nothing
+                  , envMaster = Nothing
                   }
 
 type SlideLayouts = SlideLayoutsOf SlideLayout
@@ -391,15 +397,27 @@ presentationToArchiveP p@(Presentation docProps slides) = do
   mediaEntries <- makeMediaEntries
   contentTypesEntry <- presentationToContentTypes p >>= contentTypesToEntry
   -- fold everything into our inherited archive and return it.
-  return $ foldr addEntryToArchive newArch' $
-    slideEntries <>
-    slideRelEntries <>
-    spkNotesEntries <>
-    spkNotesRelEntries <>
-    mediaEntries <>
-    [updatedMasterEntry, updatedMasterRelEntry]  <>
-    [contentTypesEntry, docPropsEntry, docCustomPropsEntry, relsEntry,
-     presEntry, presRelsEntry, viewPropsEntry]
+  return $ addEntriesToArchive
+    (slideEntries <>
+     slideRelEntries <>
+     spkNotesEntries <>
+     spkNotesRelEntries <>
+     mediaEntries <>
+     [updatedMasterEntry, updatedMasterRelEntry]  <>
+     [contentTypesEntry, docPropsEntry, docCustomPropsEntry, relsEntry,
+      presEntry, presRelsEntry, viewPropsEntry])
+    newArch'
+
+-- | Add entries to an archive in a single pass.  Equivalent to (but
+-- faster than) folding 'addEntryToArchive' over the list: for
+-- duplicate paths the first entry in the list wins, and the new
+-- entries precede (and replace) existing entries with the same paths.
+addEntriesToArchive :: [Entry] -> Archive -> Archive
+addEntriesToArchive entries archive =
+  archive{ zEntries = nubOrdOn eRelativePath entries <>
+                      filter (\e -> eRelativePath e `Set.notMember` newPaths)
+                             (zEntries archive) }
+  where newPaths = Set.fromList $ map eRelativePath entries
 
 updateMasterElems :: SlideLayouts -> Element -> Element -> (Element, Element)
 updateMasterElems layouts master masterRels = (updatedMaster, updatedMasterRels)
@@ -568,7 +586,7 @@ makeSpeakerNotesMap :: Presentation -> M.Map Int Int
 makeSpeakerNotesMap (Presentation _ slides) =
   M.fromList $
     mapMaybe f (slides `zip` [1..]) `zip` [1..]
-  where f (Slide _ _ notes _, n) = if notes == mempty
+  where f (Slide _ _ notes _ _, n) = if notes == mempty
                                    then Nothing
                                    else Just n
 
@@ -578,10 +596,21 @@ presentationToArchive opts meta pres = do
   distArchive <- toArchive . BL.fromStrict <$>
                         readDefaultDataFile "reference.pptx"
   refArchive <- case writerReferenceDoc opts of
-                     Just f  -> toArchive . BL.fromStrict . fst
-                                  <$> P.fetchItem (T.pack f)
-                     Nothing -> toArchive . BL.fromStrict <$>
-                        readDataFile "reference.pptx"
+                   Just f  -> do
+                     arch <- toArchiveOrFail . BL.fromStrict . fst
+                                 <$> P.fetchItem (T.pack f)
+                     case arch of
+                       Left err -> throwError $ PandocParseError $
+                         "Could not parse reference-doc " <>
+                           tshow f <> ": " <> T.pack err
+                       Right x -> pure x
+                   Nothing -> do
+                     arch <- toArchiveOrFail . BL.fromStrict <$>
+                                 readDataFile "reference.pptx"
+                     case arch of
+                       Left err -> throwError $ PandocParseError $
+                         "Could not parse reference.pptx: " <> T.pack err
+                       Right x -> pure x
 
   let (referenceLayouts, defaultReferenceLayouts) =
         (getLayoutsFromArchive refArchive, getLayoutsFromArchive distArchive)
@@ -661,7 +690,7 @@ presentationToArchive opts meta pres = do
   context <- metaToContext opts{ writerTemplate =
                                   writerTemplate opts <|> Just mempty }
                 (return . literal . stringify)
-                (return . literal . stringify) meta
+                (return . literal . stringifyInlines) meta
 
   let env = def { envRefArchive = refArchive
                 , envDistArchive = distArchive
@@ -673,6 +702,7 @@ presentationToArchive opts meta pres = do
                 , envSpeakerNotesIdMap = makeSpeakerNotesMap pres
                 , envSlideLayouts = Just layouts
                 , envOtherStyleIndents = otherStyleIndents
+                , envMaster = Just master
                 }
 
   let st = def { stMediaGlobalIds = initialGlobalIds refArchive distArchive
@@ -691,7 +721,7 @@ getLayoutsFromArchive archive =
   where
     layouts :: [(Element, FilePath, Entry)]
     layouts = mapMaybe findElementByPath paths
-    parseXml' entry = case parseXMLElement (UTF8.toTextLazy (fromEntry entry)) of
+    parseXml' entry = case parseXMLElementFromBytes (fromEntry entry) of
             Left _ -> Nothing
             Right element -> Just element
     findElementByPath :: FilePath -> Maybe (Element, FilePath, Entry)
@@ -983,9 +1013,13 @@ makeMediaEntries = do
 
 getMaster :: PandocMonad m => P m Element
 getMaster = do
-  refArchive <- asks envRefArchive
-  distArchive <- asks envDistArchive
-  getMaster' refArchive distArchive
+  mbMaster <- asks envMaster
+  case mbMaster of
+    Just master -> pure master
+    Nothing -> do
+      refArchive <- asks envRefArchive
+      distArchive <- asks envDistArchive
+      getMaster' refArchive distArchive
 
 getMaster' :: PandocMonad m => Archive -> Archive -> m Element
 getMaster' refArchive distArchive =
@@ -1365,6 +1399,132 @@ shapesToElements :: PandocMonad m => Element -> [Shape] -> P m [(Maybe ShapeId, 
 shapesToElements layout shps =
  concat <$> mapM (shapeToElements layout) shps
 
+-- | Create a GraphicFrame element with explicit positioning
+graphicFrameToElementsWithPosition ::
+  PandocMonad m =>
+  Integer ->  -- x position
+  Integer ->  -- y position
+  Integer ->  -- width (cx)
+  Integer ->  -- height (cy)
+  [Graphic] ->
+  [ParaElem] ->
+  P m [(ShapeId, Element)]
+graphicFrameToElementsWithPosition x y cx cy tbls caption = do
+  let cy' = if not $ null caption then cy - captionHeight else cy
+
+  elements <- mapM (graphicToElement cx) tbls
+  let graphicFrameElts =
+        ( 6
+        , mknode "p:graphicFrame" [] $
+          [ mknode "p:nvGraphicFramePr" []
+            [ mknode "p:cNvPr" [("id", "6"), ("name", "Content Placeholder 5")] ()
+            , mknode "p:cNvGraphicFramePr" []
+              [mknode "a:graphicFrameLocks" [("noGrp", "1")] ()]
+            , mknode "p:nvPr" []
+              [mknode "p:ph" [("idx", "1")] ()]
+            ]
+          , mknode "p:xfrm" []
+            [ mknode "a:off" [("x", tshow $ 12700 * x),
+                              ("y", tshow $ 12700 * y)] ()
+            , mknode "a:ext" [("cx", tshow $ 12700 * cx),
+                              ("cy", tshow $ 12700 * cy')] ()
+            ]
+          ] <> elements
+        )
+
+  if not $ null caption
+    then do capElt <- createCaption ((x, y), (cx, cy)) caption
+            return [graphicFrameElts, capElt]
+    else return [graphicFrameElts]
+
+-- | Create a TextBox element with explicit positioning
+textBoxToElementWithPosition ::
+  PandocMonad m =>
+  Element ->
+  Integer ->  -- x position
+  Integer ->  -- y position
+  Integer ->  -- width (cx)
+  Integer ->  -- height (cy)
+  [Paragraph] ->
+  P m (Maybe ShapeId, Element)
+textBoxToElementWithPosition layout x y cx cy paras
+  | ns <- elemToNameSpaces layout
+  , Just cSld <- findChild (elemName ns "p" "cSld") layout
+  , Just spTree <- findChild (elemName ns "p" "spTree") cSld = do
+      (shapeId, sp) <- getContentShape ns spTree
+      elements <- mapM paragraphToElement paras
+      let txBody = mknode "p:txBody" [] $
+                   [mknode "a:bodyPr" [] (), mknode "a:lstStyle" [] ()] <> elements
+          -- Create spPr with explicit positioning
+          xfrm = mknode "a:xfrm" []
+                   [ mknode "a:off" [("x", tshow $ 12700 * x),
+                                     ("y", tshow $ 12700 * y)] ()
+                   , mknode "a:ext" [("cx", tshow $ 12700 * cx),
+                                     ("cy", tshow $ 12700 * cy)] ()
+                   ]
+          spPr = mknode "p:spPr" [] [xfrm]
+      return
+        . (shapeId,)
+        . surroundWithMathAlternate
+        . replaceNamedChildren ns "p" "txBody" [txBody]
+        . replaceNamedChildren ns "p" "spPr" [spPr]
+        $ sp
+textBoxToElementWithPosition _ _ _ _ _ _ = return (Nothing, mknode "p:sp" [] ())
+
+-- | Convert shapes to elements with vertical stacking
+-- This positions multiple shapes vertically within a content area,
+-- preserving the original order of shapes from the source document
+shapesToElementsStacked ::
+  PandocMonad m =>
+  Element ->    -- layout
+  Integer ->    -- x position of content area
+  Integer ->    -- y position of content area
+  Integer ->    -- width (cx) of content area
+  Integer ->    -- total height (cy) of content area
+  [Shape] ->
+  P m [(Maybe ShapeId, Content)]
+shapesToElementsStacked layout x y cx totalCy shapes = do
+  -- Calculate heights for each shape based on content size
+  let gap = 10  -- Small gap between elements
+
+      -- Count "units" for each shape based on content
+      -- Text paragraphs need more space than table rows (bullets have more padding)
+      shapeUnits :: Shape -> Int
+      shapeUnits (TextBox paras) = max 2 (length paras * 2)  -- 2 units per paragraph
+      shapeUnits (GraphicFrame tbls _) =
+        max 2 $ sum [1 + length rows | Tbl _ _ _ rows <- tbls]  -- header + data rows
+      shapeUnits (Pic {}) = 4  -- images get moderate space
+      shapeUnits (RawOOXMLShape _) = 2
+
+      -- Calculate total units and height per unit
+      totalUnits = sum $ map shapeUnits shapes
+      heightPerUnit :: Double
+      heightPerUnit = if totalUnits > 0
+                      then fromIntegral totalCy / fromIntegral totalUnits
+                      else fromIntegral totalCy
+
+  -- Process shapes in order, tracking Y position
+  let go :: PandocMonad m => Integer -> [Shape] -> P m [(Maybe ShapeId, Content)]
+      go _ [] = return []
+      go currentY (shape:rest) = do
+        let units = shapeUnits shape
+            shapeHeight = round $ fromIntegral units * heightPerUnit
+            heightWithGap = shapeHeight - gap
+
+        elts <- case shape of
+          GraphicFrame tbls caption ->
+            map (bimap Just Elem) <$>
+              graphicFrameToElementsWithPosition x currentY cx heightWithGap tbls caption
+          TextBox paras -> do
+            elt <- textBoxToElementWithPosition layout x currentY cx heightWithGap paras
+            return [(fst elt, Elem (snd elt))]
+          _ -> return []  -- Skip other shapes for now
+
+        restElts <- go (currentY + shapeHeight) rest
+        return $ elts ++ restElts
+
+  go y shapes
+
 graphicFrameToElements ::
   PandocMonad m =>
   Element ->
@@ -1411,13 +1571,13 @@ getDefaultTableStyle :: PandocMonad m => P m (Maybe T.Text)
 getDefaultTableStyle = do
   refArchive <- asks envRefArchive
   distArchive <- asks envDistArchive
-  tblStyleLst <- parseXml refArchive distArchive "ppt/tableStyles.xml"
-  return $ findAttr (QName "def" Nothing Nothing) tblStyleLst
+  tblStyleLst <- parseXmlCompact refArchive distArchive "ppt/tableStyles.xml"
+  return $ CE.findAttr (CE.unqual "def") tblStyleLst
 
 graphicToElement :: PandocMonad m => Integer -> Graphic -> P m Element
 graphicToElement tableWidth (Tbl widths tblPr hdrCells rows) = do
   let totalWidth = sum widths
-  let colWidths = if any (== 0.0) widths
+  let colWidths = if 0.0 `elem` widths
                   then if null hdrCells
                       then case rows of
                          r@(_:_) : _ -> replicate (length r) $
@@ -1566,9 +1726,33 @@ contentToElement layout hdrShape shapes
       (shapeId, element) <- nonBodyTextToElement layout [PHType "title"] hdrShape
       let hdrShapeElements = [Elem element | not (null hdrShape)]
           contentHeaderId = if null hdrShape then Nothing else shapeId
-      content' <- local
-                         (\env -> env {envPlaceholder = Placeholder ObjType 0})
-                         (shapesToElements layout shapes)
+
+      -- Check if we have multiple content shapes that need stacking
+      let hasMultipleShapes = length shapes > 1
+          hasGraphicAndText = any isGraphicFrame shapes && any isTextBox shapes
+            where
+              isGraphicFrame (GraphicFrame _ _) = True
+              isGraphicFrame _ = False
+              isTextBox (TextBox _) = True
+              isTextBox _ = False
+
+      content' <- if hasMultipleShapes && hasGraphicAndText
+        then do
+          -- Get content area dimensions for stacking
+          master <- getMaster
+          (pageWidth, pageHeight) <- asks envPresentationSize
+          ((x, y), (cx, cy)) <- local (\env -> env {envPlaceholder = Placeholder ObjType 0})
+                                      (getContentShapeSize ns layout master)
+                                `catchError`
+                                (\_ -> return ((0, 0), (pageWidth, pageHeight)))
+          -- Use stacked layout for multiple shapes
+          local (\env -> env {envPlaceholder = Placeholder ObjType 0})
+                (shapesToElementsStacked layout x y cx cy shapes)
+        else
+          -- Use regular layout for single shapes
+          local (\env -> env {envPlaceholder = Placeholder ObjType 0})
+                (shapesToElements layout shapes)
+
       let contentContentIds = mapMaybe fst content'
           contentElements = snd <$> content'
       footer <- footerElements content
@@ -1688,8 +1872,33 @@ contentWithCaptionToElement layout hdrShape textShapes contentShapes
                     (shapesToElements layout textShapes)
       let contentWithCaptionCaptionIds = mapMaybe fst text
           textElements = snd <$> text
-      content <- local (\env -> env {envPlaceholder = Placeholder ObjType 0})
-                       (shapesToElements layout contentShapes)
+
+      -- Check if we have multiple content shapes that need stacking
+      let hasMultipleShapes = length contentShapes > 1
+          hasGraphicAndText = any isGraphicFrame contentShapes && any isTextBox contentShapes
+            where
+              isGraphicFrame (GraphicFrame _ _) = True
+              isGraphicFrame _ = False
+              isTextBox (TextBox _) = True
+              isTextBox _ = False
+
+      content <- if hasMultipleShapes && hasGraphicAndText
+        then do
+          -- Get content area dimensions for stacking
+          master <- getMaster
+          (pageWidth, pageHeight) <- asks envPresentationSize
+          ((x, y), (cx, cy)) <- local (\env -> env {envPlaceholder = Placeholder ObjType 0})
+                                      (getContentShapeSize ns layout master)
+                                `catchError`
+                                (\_ -> return ((0, 0), (pageWidth, pageHeight)))
+          -- Use stacked layout for multiple shapes
+          local (\env -> env {envPlaceholder = Placeholder ObjType 0})
+                (shapesToElementsStacked layout x y cx cy contentShapes)
+        else
+          -- Use regular layout for single shapes
+          local (\env -> env {envPlaceholder = Placeholder ObjType 0})
+                (shapesToElements layout contentShapes)
+
       let contentWithCaptionContentIds = mapMaybe fst content
           contentElements = snd <$> content
       footer <- footerElements contentWithCaption
@@ -1781,7 +1990,16 @@ metadataToElement layout titleElems subtitleElems authorsElems dateElems
 metadataToElement _ _ _ _ _ = return (Nothing, mknode "p:sp" [] ())
 
 slideToElement :: PandocMonad m => Slide -> P m Element
-slideToElement (Slide _ l@(ContentSlide hdrElems shapes) _ backgroundImage) = do
+slideToElement slide = do
+  el <- slideToElement' slide
+  -- A slide whose header has the "hidden" class is hidden from the
+  -- slide show.
+  return $ if slideHidden slide
+              then el{ elAttribs = Attr (unqual "show") "0" : elAttribs el }
+              else el
+
+slideToElement' :: PandocMonad m => Slide -> P m Element
+slideToElement' (Slide _ l@(ContentSlide hdrElems shapes) _ backgroundImage _) = do
   layout <- getLayout l
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   (shapeIds, spTree)
@@ -1798,7 +2016,7 @@ slideToElement (Slide _ l@(ContentSlide hdrElems shapes) _ backgroundImage) = do
       ("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
       ("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
     ] (mknode "p:cSld" [] (toList backgroundImageElement <> [spTree]) : animations)
-slideToElement (Slide _ l@(TwoColumnSlide hdrElems shapesL shapesR) _ backgroundImage) = do
+slideToElement' (Slide _ l@(TwoColumnSlide hdrElems shapesL shapesR) _ backgroundImage _) = do
   layout <- getLayout l
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   (shapeIds, spTree) <- local (\env -> if null hdrElems
@@ -1815,7 +2033,7 @@ slideToElement (Slide _ l@(TwoColumnSlide hdrElems shapesL shapesR) _ background
       ("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
       ("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
     ] (mknode "p:cSld" [] (toList backgroundImageElement <> [spTree]) : animations)
-slideToElement (Slide _ l@(ComparisonSlide hdrElems shapesL shapesR) _ backgroundImage) = do
+slideToElement' (Slide _ l@(ComparisonSlide hdrElems shapesL shapesR) _ backgroundImage _) = do
   layout <- getLayout l
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   (shapeIds, spTree) <- local (\env -> if null hdrElems
@@ -1835,7 +2053,7 @@ slideToElement (Slide _ l@(ComparisonSlide hdrElems shapesL shapesR) _ backgroun
       ("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
       ("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
     ] (mknode "p:cSld" [] (toList backgroundImageElement <> [spTree]) : animations)
-slideToElement (Slide _ l@(TitleSlide hdrElems) _ backgroundImage) = do
+slideToElement' (Slide _ l@(TitleSlide hdrElems) _ backgroundImage _) = do
   layout <- getLayout l
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   (_, spTree) <- titleToElement layout hdrElems
@@ -1844,11 +2062,12 @@ slideToElement (Slide _ l@(TitleSlide hdrElems) _ backgroundImage) = do
       ("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
       ("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
     ] [mknode "p:cSld" [] (toList backgroundImageElement <> [spTree])]
-slideToElement (Slide
+slideToElement' (Slide
                 _
                 l@(MetadataSlide titleElems subtitleElems authorElems dateElems)
                 _
-                backgroundImage) = do
+                backgroundImage
+                _) = do
   layout <- getLayout l
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   (_, spTree) <- metadataToElement layout titleElems subtitleElems authorElems dateElems
@@ -1857,11 +2076,12 @@ slideToElement (Slide
       ("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
       ("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
     ] [mknode "p:cSld" [] (toList backgroundImageElement <> [spTree])]
-slideToElement (Slide
+slideToElement' (Slide
                 _
                 l@(ContentWithCaptionSlide hdrElems captionShapes contentShapes)
                 _
-                backgroundImage) = do
+                backgroundImage
+                _) = do
   layout <- getLayout l
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   (shapeIds, spTree) <- contentWithCaptionToElement layout hdrElems captionShapes contentShapes
@@ -1876,7 +2096,7 @@ slideToElement (Slide
       ("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
       ("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
     ] (mknode "p:cSld" [] (toList backgroundImageElement <> [spTree]) : animations)
-slideToElement (Slide _ BlankSlide _ backgroundImage) = do
+slideToElement' (Slide _ BlankSlide _ backgroundImage _) = do
   layout <- getLayout BlankSlide
   backgroundImageElement <- traverse backgroundImageToElement backgroundImage
   spTree <- blankToElement layout
@@ -2064,8 +2284,8 @@ speakerNotesSlideNumber pgNum fieldId =
   ]
 
 slideToSpeakerNotesElement :: PandocMonad m => Slide -> P m (Maybe Element)
-slideToSpeakerNotesElement (Slide _ _ (SpeakerNotes []) _) = return Nothing
-slideToSpeakerNotesElement slide@(Slide _ _ (SpeakerNotes paras) _) = do
+slideToSpeakerNotesElement (Slide _ _ (SpeakerNotes []) _ _) = return Nothing
+slideToSpeakerNotesElement slide@(Slide _ _ (SpeakerNotes paras) _ _) = do
   master <- getNotesMaster
   fieldId  <- getSlideNumberFieldId master
   num <- slideNum slide
@@ -2097,6 +2317,8 @@ slideToSpeakerNotesElement slide@(Slide _ _ (SpeakerNotes paras) _) = do
           , sldNumShape
           ]
         ]
+      -- required by Keynote, see #11935
+      , mknode "p:clrMapOvr" [] $ mknode "a:masterClrMapping" [] ()
       ]
 
 -----------------------------------------------------------------------
@@ -2136,14 +2358,14 @@ data Relationship = Relationship { relId :: Int
                                  , relTarget :: FilePath
                                  } deriving (Show, Eq)
 
-elementToRel :: Element -> Maybe Relationship
+elementToRel :: CE.Element -> Maybe Relationship
 elementToRel element
-  | elName element == QName "Relationship" (Just "http://schemas.openxmlformats.org/package/2006/relationships") Nothing =
-      do rId <- findAttr (QName "Id" Nothing Nothing) element
+  | CE.elName element == CE.QName "Relationship" (Just "http://schemas.openxmlformats.org/package/2006/relationships") Nothing =
+      do rId <- CE.findAttr (CE.unqual "Id") element
          numStr <- T.stripPrefix "rId" rId
          num <- fromIntegral <$> readTextAsInteger numStr
-         type' <- findAttr (QName "Type" Nothing Nothing) element
-         target <- findAttr (QName "Target" Nothing Nothing) element
+         type' <- CE.findAttr (CE.unqual "Type") element
+         target <- CE.findAttr (CE.unqual "Target") element
          return $ Relationship num type' (T.unpack target)
   | otherwise = Nothing
 
@@ -2161,9 +2383,9 @@ getPresentationRels :: PandocMonad m => P m [Relationship]
 getPresentationRels = do
   refArchive <- asks envRefArchive
   distArchive <- asks envDistArchive
-  relsElem <- parseXml refArchive distArchive "ppt/_rels/presentation.xml.rels"
+  relsElem <- parseXmlCompact refArchive distArchive "ppt/_rels/presentation.xml.rels"
   let globalNS = "http://schemas.openxmlformats.org/package/2006/relationships"
-  let relElems = findChildren (QName "Relationship" (Just globalNS) Nothing) relsElem
+  let relElems = CE.findChildren (CE.QName "Relationship" (Just globalNS) Nothing) relsElem
   return $ mapMaybe elementToRel relElems
 
 -- | Info required to update a presentation rId from the reference doc for the
@@ -2311,7 +2533,7 @@ slideToSpeakerNotesEntry slide = do
       _ -> return Nothing
 
 slideToSpeakerNotesRelElement :: PandocMonad m => Slide -> P m (Maybe Element)
-slideToSpeakerNotesRelElement (Slide _ _ (SpeakerNotes []) _) = return Nothing
+slideToSpeakerNotesRelElement (Slide _ _ (SpeakerNotes []) _ _) = return Nothing
 slideToSpeakerNotesRelElement slide@Slide{} = do
   idNum <- slideNum slide
   return $ Just $
@@ -2398,13 +2620,13 @@ slideToSlideRelElement slide = do
   target <- flip fmap getSlideLayouts $
     T.pack . ("../slideLayouts/" <>) . takeFileName .
     slPath . case slide of
-        (Slide _ MetadataSlide{} _ _)           -> metadata
-        (Slide _ TitleSlide{} _ _)              -> title
-        (Slide _ ContentSlide{} _ _)            -> content
-        (Slide _ TwoColumnSlide{} _ _)          -> twoColumn
-        (Slide _ ComparisonSlide{} _ _)         -> comparison
-        (Slide _ ContentWithCaptionSlide{} _ _) -> contentWithCaption
-        (Slide _ BlankSlide _ _)                -> blank
+        (Slide _ MetadataSlide{} _ _ _)           -> metadata
+        (Slide _ TitleSlide{} _ _ _)              -> title
+        (Slide _ ContentSlide{} _ _ _)            -> content
+        (Slide _ TwoColumnSlide{} _ _ _)          -> twoColumn
+        (Slide _ ComparisonSlide{} _ _ _)         -> comparison
+        (Slide _ ContentWithCaptionSlide{} _ _ _) -> contentWithCaption
+        (Slide _ BlankSlide _ _ _)                -> blank
 
   speakerNotesRels <- maybeToList <$> speakerNotesSlideRelElement slide
 
@@ -2444,7 +2666,10 @@ presentationToSldIdLst ::
   P m Element
 presentationToSldIdLst minimumSlideRId (Presentation _ slides) = do
   ids <- mapM (slideToSldIdElement minimumSlideRId) slides
-  return $ mknode "p:sldIdLst" [] ids
+  return $ mkNodeSldIdLst ids
+
+mkNodeSldIdLst :: [Element] -> Element
+mkNodeSldIdLst = mknode "p:sldIdLst" []
 
 presentationToPresentationElement ::
   PandocMonad m =>
@@ -2459,10 +2684,9 @@ presentationToPresentationElement presentationUpdateRIdData pres = do
   sldIdLst <- presentationToSldIdLst minSlideRId pres
 
   let modifySldIdLst :: Content -> Content
-      modifySldIdLst (Elem e) = case elName e of
-        (QName "sldIdLst" _ _) -> Elem sldIdLst
-        _                      -> Elem e
-      modifySldIdLst ct = ct
+      modifySldIdLst ct = if isSldIdLst ct
+                          then Elem sldIdLst
+                          else ct
 
       notesMasterRId = maxSlideRId
 
@@ -2488,15 +2712,9 @@ presentationToPresentationElement presentationUpdateRIdData pres = do
       removeUnwantedMaster :: [Content] -> [Content]
       removeUnwantedMaster = concatMap removeUnwantedMaster'
 
-      insertNotesMaster' :: Content -> [Content]
-      insertNotesMaster' (Elem e) = case elName e of
-        (QName "sldMasterIdLst" _ _) -> [Elem e, Elem notesMasterElem]
-        _                            -> [Elem e]
-      insertNotesMaster' ct = [ct]
-
       insertNotesMaster :: [Content] -> [Content]
       insertNotesMaster = if presHasSpeakerNotes pres
-                          then concatMap insertNotesMaster'
+                          then insertAfterSldMasterIdLst notesMasterElem
                           else id
 
       updateRIds :: Content -> Content
@@ -2516,10 +2734,33 @@ presentationToPresentationElement presentationUpdateRIdData pres = do
         let newValue = updatePresentationRId presentationUpdateRIdData oldValue
         pure attr {attrVal = "rId" <> T.pack (show newValue)}
 
+      -- if there is no sldIdLst in the presentation.xml file, add an empty one
+      -- after the sldMasterIdLst so modifySldIdLst can replace it.
+
+      insertSldIdListIfMissing :: [Content] -> [Content]
+      insertSldIdListIfMissing contentList = if any isSldIdLst contentList
+                                             then contentList
+                                             else insertAfterSldMasterIdLst (mkNodeSldIdLst []) contentList
+
+      insertAfterSldMasterIdLst' :: Content -> Content -> [Content]
+      insertAfterSldMasterIdLst' newElement ct = if isElemName "sldMasterIdLst" ct
+                                                 then [ct, newElement]
+                                                 else [ct]
+
+      insertAfterSldMasterIdLst :: Element -> [Content] -> [Content]
+      insertAfterSldMasterIdLst newElement = concatMap $ insertAfterSldMasterIdLst' $ Elem newElement
+
+      isElemName :: T.Text -> Content -> Bool
+      isElemName name (Elem e) = qName (elName e) == name
+      isElemName _ _ = False
+
+      isSldIdLst :: Content -> Bool
+      isSldIdLst = isElemName "sldIdLst"
+
       newContent = insertNotesMaster $
                    removeUnwantedMaster $
                    (modifySldIdLst . updateRIds) <$>
-                   elContent element
+                   insertSldIdListIfMissing (elContent element)
 
   return $ element{elContent = newContent}
 
@@ -2551,6 +2792,7 @@ docPropsElement docProps = do
     : ( [mknode "dc:subject" [] $ fromMaybe "" $ dcSubject docProps | isJust (dcSubject docProps)])
     <> ( [mknode "dc:description" [] $ fromMaybe "" $ dcDescription docProps | isJust (dcDescription docProps)])
     <> ( [mknode "cp:category" [] $ fromMaybe "" $ cpCategory docProps | isJust (cpCategory docProps)])
+    <> ( [mknode "dc:language" [] $ fromMaybe "" $ dcLanguage docProps | isJust (dcLanguage docProps)])
     <> (\x -> [ mknode "dcterms:created" [("xsi:type","dcterms:W3CDTF")] x
               , mknode "dcterms:modified" [("xsi:type","dcterms:W3CDTF")] x
               ]) (T.pack $ formatTime defaultTimeLocale "%FT%XZ" utctime)
@@ -2670,12 +2912,16 @@ presentationToContentTypes p@(Presentation _ slides) = do
   mediaInfos <- mconcat . M.elems <$> gets stMediaIds
   filePaths <- patternsToFilePaths $ inheritedPatterns p
   let mediaFps = filter (match (compile "ppt/media/image*")) filePaths
+      fontFps = filter (match (compile "ppt/fonts/*")) filePaths
   let defaults = [ DefaultContentType "xml" "application/xml"
                  , DefaultContentType "rels" "application/vnd.openxmlformats-package.relationships+xml"
                  ]
       mediaDefaults = nub $
                       mapMaybe mediaContentType mediaInfos <>
                       mapMaybe mediaFileContentType mediaFps
+      fontDefaults = [ DefaultContentType "fntdata" "application/x-fontdata"
+                     | any (\fp -> takeExtension fp == ".fntdata") fontFps
+                     ]
 
       inheritedOverrides = mapMaybe pathToOverride filePaths
       createdOverrides = mapMaybe pathToOverride [ "docProps/core.xml"
@@ -2689,7 +2935,7 @@ presentationToContentTypes p@(Presentation _ slides) = do
                        relativePaths
   speakerNotesOverrides <- mapMaybe pathToOverride <$> getSpeakerNotesFilePaths
   return $ ContentTypes
-    (defaults <> mediaDefaults)
+    (defaults <> mediaDefaults <> fontDefaults)
     (inheritedOverrides <> createdOverrides <> slideOverrides <> speakerNotesOverrides)
 
 presML :: T.Text

@@ -45,22 +45,33 @@ module Text.Pandoc.Writers.Shared (
                      , toLegacyTable
                      , splitSentences
                      , ensureValidXmlIdentifiers
+                     , removeLinks
                      , setupTranslations
                      , isOrderedListMarker
                      , toTaskListItem
                      , delimited
+                     , allRowsEmpty
+                     , tableBodiesToRows
+                     , insertCurrentSpansAtColumn
+                     , takePreviousSpansAtColumn
+                     , decrementTrailingRowSpans
+                     , wrapColumns
+                     , renderWithTemplate
                      )
 where
 import Safe (lastMay, maximumMay)
 import qualified Data.ByteString.Lazy as BL
 import Control.Monad (MonadPlus, mzero)
 import Data.Either (isRight)
-import Data.Aeson (ToJSON (..), encode)
+import Data.Aeson (encode)
 import Data.Char (chr, ord, isSpace, isLetter, isUpper)
-import Data.List (groupBy, intersperse, foldl', transpose)
-import Data.List.NonEmpty (NonEmpty(..))
+import Data.List (groupBy, intersperse, transpose, zipWith4)
+import qualified Data.List as L
+import Data.List.NonEmpty (NonEmpty((:|)))
 import Data.Text.Conversions (FromText(..))
 import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
+import qualified Text.Pandoc.MetaFields as MF
 import qualified Data.Text as T
 import Data.Text (Text)
 import qualified Text.Pandoc.Builder as Builder
@@ -70,18 +81,20 @@ import Text.Pandoc.Options
 import Text.Pandoc.Parsing (runParser, eof, defaultParserState,
                             anyOrderedListMarker)
 import Text.DocLayout
-import Text.Pandoc.Shared (stringify, makeSections, blocksToInlines)
+import Text.Pandoc.Shared (stringify, stringifyInlines, makeSections,
+                           blocksToInlines)
 import Text.Pandoc.Walk (Walkable(..))
 import qualified Text.Pandoc.UTF8 as UTF8
-import Text.Pandoc.XML (escapeStringForXML)
+import Text.Pandoc.XML (escapeStringForXML, rdfaAttributes, html5Attributes)
 import Text.DocTemplates (Context(..), Val(..), TemplateTarget,
-                          ToContext(..), FromContext(..))
+                          ToContext(..), FromContext(..), renderTemplate)
 import Text.Pandoc.Chunks (tocToList, toTOCTree)
 import Text.Collate.Lang (Lang (..))
 import Text.Pandoc.Class (PandocMonad, toLang)
 import Text.Pandoc.Translations (setTranslations)
 import Data.Maybe (fromMaybe)
 import qualified Text.Pandoc.Writers.AnnotatedTable as Ann
+import qualified Data.Set as Set
 
 -- import Debug.Trace
 
@@ -102,6 +115,24 @@ metaToContext opts blockWriter inlineWriter meta =
     Just _  -> addVariablesToContext opts <$>
                 metaToContext' blockWriter inlineWriter meta
 
+-- | The line length to use in rendering: 'writerColumns' if
+-- 'writerWrapText' is 'WrapAuto', otherwise 'Nothing' (no wrapping).
+wrapColumns :: WriterOptions -> Maybe Int
+wrapColumns opts =
+  if writerWrapText opts == WrapAuto
+     then Just $ writerColumns opts
+     else Nothing
+
+-- | Render a document body, inserting it into 'writerTemplate'
+-- (with the given context) if there is a template, and wrapping
+-- lines according to 'wrapColumns'.
+renderWithTemplate :: WriterOptions -> Context Text -> Doc Text -> Text
+renderWithTemplate opts context main =
+  render (wrapColumns opts) $
+    case writerTemplate opts of
+       Nothing  -> main
+       Just tpl -> renderTemplate tpl context
+
 -- | Like 'metaToContext, but does not include variables and is
 -- not sensitive to 'writerTemplate'.
 metaToContext' :: (Monad m, TemplateTarget a)
@@ -110,7 +141,8 @@ metaToContext' :: (Monad m, TemplateTarget a)
            -> Meta
            -> m (Context a)
 metaToContext' blockWriter inlineWriter (Meta metamap) =
-  Context <$> mapM (metaValueToVal blockWriter inlineWriter) metamap
+  Context . OM.fromList <$>
+    mapM (traverse (metaValueToVal blockWriter inlineWriter)) (MF.toList metamap)
 
 -- | Add variables to a template Context, using monoidal append.
 -- Also add `meta-json`.  Note that metadata values are used
@@ -121,9 +153,8 @@ addVariablesToContext opts c1 =
   c2 <> (fromText <$> writerVariables opts) <> c1
  where
    c2 = Context $
-          M.insert "meta-json" (SimpleVal $ literal $ fromText jsonrep)
-                               mempty
-   jsonrep = UTF8.toText $ BL.toStrict $ encode $ toJSON c1
+          OM.singleton "meta-json" (SimpleVal $ literal $ fromText jsonrep)
+   jsonrep = UTF8.toText $ BL.toStrict $ encode c1
 
 -- | Converts a 'MetaValue' into a doctemplate 'Val', using the given
 -- converter functions.
@@ -133,7 +164,8 @@ metaValueToVal :: (Monad m, TemplateTarget a)
                -> MetaValue
                -> m (Val a)
 metaValueToVal blockWriter inlineWriter (MetaMap metamap) =
-  MapVal . Context <$> mapM (metaValueToVal blockWriter inlineWriter) metamap
+  MapVal . Context . OM.fromList <$>
+    mapM (traverse (metaValueToVal blockWriter inlineWriter)) (MF.toList metamap)
 metaValueToVal blockWriter inlineWriter (MetaList xs) = ListVal <$>
   mapM (metaValueToVal blockWriter inlineWriter) xs
 metaValueToVal _ _ (MetaBool b) = return $ BoolVal b
@@ -145,14 +177,14 @@ metaValueToVal _ inlineWriter (MetaInlines is) = SimpleVal <$> inlineWriter is
 
 -- | Retrieve a field value from a template context.
 getField   :: FromContext a b => Text -> Context a -> Maybe b
-getField field (Context m) = M.lookup field m >>= fromVal
+getField field (Context m) = OM.lookup field m >>= fromVal
 
 -- | Set a field of a template context.  If the field already has a value,
 -- convert it into a list with the new value appended to the old value(s).
 -- This is a utility function to be used in preparing template contexts.
 setField   :: ToContext a b => Text -> b -> Context a -> Context a
 setField field val (Context m) =
-  Context $ M.insertWith combine field (toVal val) m
+  Context $ OM.alter (Just . maybe (toVal val) (combine (toVal val))) field m
  where
   combine newval (ListVal xs)   = ListVal (xs ++ [newval])
   combine newval x              = ListVal [x, newval]
@@ -162,16 +194,14 @@ setField field val (Context m) =
 -- This is a utility function to be used in preparing template contexts.
 resetField :: ToContext a b => Text -> b -> Context a -> Context a
 resetField field val (Context m) =
-  Context (M.insert field (toVal val) m)
+  Context (OM.insert field (toVal val) m)
 
 -- | Set a field of a template context if it currently has no value.
 -- If it has a value, do nothing.
 -- This is a utility function to be used in preparing template contexts.
 defField   :: ToContext a b => Text -> b -> Context a -> Context a
 defField field val (Context m) =
-  Context (M.insertWith f field (toVal val) m)
-  where
-    f _newval oldval = oldval
+  Context (OM.alter (Just . fromMaybe (toVal val)) field m)
 
 -- | Get the contents of the `lang` metadata field or variable.
 getLang :: WriterOptions -> Meta -> Maybe Text
@@ -187,21 +217,32 @@ getLang opts meta =
                _                                 -> Nothing
 
 -- | Produce an HTML tag with the given pandoc attributes.
-tagWithAttrs :: HasChars a => a -> Attr -> Doc a
+tagWithAttrs :: (HasChars a, FromText a) => a -> Attr -> Doc a
 tagWithAttrs tag attr = "<" <> literal tag <> (htmlAttrs attr) <> ">"
 
 -- | Produce HTML for the given pandoc attributes, to be used in HTML tags
-htmlAttrs :: HasChars a => Attr -> Doc a
+htmlAttrs :: (HasChars a, FromText a) => Attr -> Doc a
 htmlAttrs (ident, classes, kvs) = addSpaceIfNotEmpty (hsep [
   if T.null ident
       then empty
-      else "id=" <> doubleQuotes (text $ T.unpack ident)
+      else "id=" <> doubleQuotes (literal $ fromText (escapeStringForXML ident))
   ,if null classes
       then empty
-      else "class=" <> doubleQuotes (text $ T.unpack (T.unwords classes))
-  ,hsep (map (\(k,v) -> text (T.unpack k) <> "=" <>
-                doubleQuotes (text $ T.unpack (escapeStringForXML v))) kvs)
+      else "class=" <> doubleQuotes
+             (literal $ fromText . escapeStringForXML $ T.unwords classes)
+  ,hsep (map (\(k,v) -> formatKey k <> "=" <>
+                doubleQuotes (literal $ fromText (escapeStringForXML v))) kvs)
   ])
+ where
+   formatKey x = literal . fromText $
+        if ((x `Set.member` html5Attributes || x `Set.member` rdfaAttributes)
+            && x /= "label") -- #10048
+             || T.any (== ':') x -- e.g. epub: namespace
+             || "data-" `T.isPrefixOf` x
+             || "aria-" `T.isPrefixOf` x
+             || x == "markdown" -- #11685
+           then x
+           else "data-" <> x
 
 addSpaceIfNotEmpty :: HasChars a => Doc a -> Doc a
 addSpaceIfNotEmpty f = if isEmpty f then f else " " <> f
@@ -241,8 +282,8 @@ isDisplayMath _                             = False
 -- | Remove leading and trailing 'Space' and 'SoftBreak' elements.
 stripLeadingTrailingSpace :: [Inline] -> [Inline]
 stripLeadingTrailingSpace = go . reverse . go . reverse
-  where go (Space:xs)     = xs
-        go (SoftBreak:xs) = xs
+  where go (Space:xs)     = go xs
+        go (SoftBreak:xs) = go xs
         go xs             = xs
 
 -- | Put display math in its own block (for ODT/DOCX).
@@ -315,9 +356,18 @@ gridTable opts blocksToDoc colspecs' thead' tbodies' tfoot' = do
              (setTopBorder DoubleLine . setBottomBorder DoubleLine) footCells
   pure $ gridRows $ redoWidths opts colspecs rows
 
+data ColWidthInfo =
+  ColWidthInfo
+  { colWidthSpecified :: Int
+  , colWidthFull :: Int
+  , colWidthMin :: Int
+  , colWidthUsed :: Int }
+  deriving (Show, Ord, Eq)
+
 -- Returns (current widths, full widths, min widths)
-extractColWidths :: WriterOptions -> [[RenderedCell Text]] -> ([Int], [Int], [Int])
-extractColWidths opts rows = (currentwidths, fullwidths, minwidths)
+extractColWidths :: WriterOptions -> [[RenderedCell Text]] -> [ColWidthInfo]
+extractColWidths opts rows =
+  zipWith4 ColWidthInfo specifiedwidths fullwidths minwidths currentwidths
  where
    getWidths calcOffset =
      map (fromMaybe 0 . maximumMay) (transpose (map (concatMap (getCellWidths calcOffset)) rows))
@@ -325,11 +375,15 @@ extractColWidths opts rows = (currentwidths, fullwidths, minwidths)
                                  (calcOffset c `div` (cellColSpan c) +
                                   calcOffset c `rem` (cellColSpan c))
    fullwidths = getWidths (max 1 . offset . cellContents)
-   currentwidths = getWidths cellWidth
    minwidths =
      case writerWrapText opts of
        WrapNone -> fullwidths
        _ -> getWidths (minOffset . cellContents)
+   specifiedwidths = getWidths cellWidth
+   currentwidths = zipWith (\specw minw -> if specw == 0
+                                              then 0
+                                              else max specw minw)
+                           specifiedwidths minwidths
 
 resetWidths :: [Int] -> [RenderedCell Text] -> [RenderedCell Text]
 resetWidths _ [] = []
@@ -346,21 +400,37 @@ redoWidths _ _ [] = []
 redoWidths opts colspecs rows = map (resetWidths newwidths) rows
  where
   numcols = length colspecs
-  isSimple = all ((== ColWidthDefault) . snd) colspecs
-  (actualwidths, fullwidths, minwidths) = extractColWidths opts rows
-  totwidth = writerColumns opts - (3 * numcols) - 1
-  evenwidth = totwidth `div` numcols + totwidth `rem` numcols
-  keepwidths = filter (< evenwidth) fullwidths
-  evenwidth' = (totwidth - sum keepwidths) `div`
-                (numcols - length keepwidths)
-  ensureMinWidths = zipWith max minwidths
-  newwidths = ensureMinWidths $
-              case isSimple of
-                True | sum fullwidths <= totwidth -> fullwidths
-                     | otherwise -> map (\w -> if w < evenwidth
-                                                  then w
-                                                  else evenwidth') fullwidths
-                False -> actualwidths
+  widthInfos = extractColWidths opts rows
+  colsAvailable = writerColumns opts - (3 * numcols) - 1
+  -- now, we need to change colWidthUsed 0 to an appropriate number;
+  -- either the full width if it fits easily, or an appropriate fraction
+  -- of the remaining width.  This must be done recursively, because
+  -- once we decide that the full width can fit, that may leave less
+  -- space for the remaining columns with default width to fill.
+  recalculateWidths finalRun numRuns infos =
+    let numUnassigned = length (filter ((== 0) . colWidthUsed) infos)
+        unusedCols = colsAvailable - sum (map colWidthUsed infos)
+        defwidth = if numUnassigned == 0
+                      then 0
+                      else unusedCols `div` numUnassigned
+        infos' = map (\info -> if colWidthUsed info == 0
+                                  then if finalRun
+                                          then info{ colWidthUsed =
+                                                      max (colWidthMin info) defwidth }
+                                          else if colWidthFull info <= defwidth
+                                               then info{ colWidthUsed = colWidthFull info }
+                                               else info
+                                  else info) infos
+     in if finalRun || numRuns > 4
+           then infos'
+           else if infos == infos'
+                 then recalculateWidths True (numRuns + 1) infos
+                       -- run again, filling in unassigned widths with a fraction of the
+                       -- remaining width
+                 else recalculateWidths False (numRuns + 1) infos'
+                       -- run again, filling in unassigned widths only if the full with
+                       -- would be less than the fraction of remaining width
+  newwidths = map colWidthUsed $ recalculateWidths False (1 :: Int) widthInfos
 
 makeDummy :: RenderedCell Text -> RenderedCell Text
 makeDummy c =
@@ -375,7 +445,7 @@ makeDummy c =
                   cellTopBorder = NoLine }
 
 addDummies :: [[RenderedCell Text]] -> [[RenderedCell Text]]
-addDummies = reverse . foldl' go []
+addDummies = reverse . L.foldl' go []
  where
    go [] cs = [cs]
    go (prevRow:rs) cs = addDummiesToRow prevRow cs : prevRow : rs
@@ -462,7 +532,7 @@ combineBorders t1 t2 =
 
 formatHeaderLine :: Show a => LineStyle -> [[RenderedCell a]] -> Doc Text
 formatHeaderLine lineStyle rows =
-  literal $ foldl'
+  literal $ L.foldl'
     (\t row -> combineBorders t (render Nothing $ formatBorder (const lineStyle) True row))
     mempty rows
 
@@ -473,7 +543,7 @@ formatBorder borderStyle alignMarkers cs =
                             then char '|'
                             else char '+'
  where
-   (lastBorderStyle, borderParts) = foldl' addBorder (NoLine, mempty) cs
+   (lastBorderStyle, borderParts) = L.foldl' addBorder (NoLine, mempty) cs
    addBorder (prevBorderStyle, accum) c =
      (borderStyle c, accum <> char junctionChar <> toBorderSection c)
       where junctionChar = case (borderStyle c, prevBorderStyle) of
@@ -527,7 +597,7 @@ getColWidth (_, ColWidthDefault) = 0 -- TODO?
 
 toCharWidth :: WriterOptions -> Double -> Int
 toCharWidth opts width =
-  max 1 (floor (width * fromIntegral (writerColumns opts)) - 3)
+  max 0 (floor (width * fromIntegral (writerColumns opts)) - 3)
 
 gridRow :: (Monad m, HasChars a)
         => WriterOptions
@@ -560,8 +630,8 @@ gridRow opts blocksToDoc = mapM renderCell
 lookupMetaBool :: Text -> Meta -> Bool
 lookupMetaBool key meta =
   case lookupMeta key meta of
-      Just (MetaBlocks _)  -> True
-      Just (MetaInlines _) -> True
+      Just (MetaBlocks bs)  -> not (null bs)
+      Just (MetaInlines ils) -> not (null ils)
       Just (MetaString x)  -> not (T.null x)
       Just (MetaBool True) -> True
       _                    -> False
@@ -599,7 +669,7 @@ lookupMetaString :: Text -> Meta -> Text
 lookupMetaString key meta =
   case lookupMeta key meta of
          Just (MetaString s)    -> s
-         Just (MetaInlines ils) -> stringify ils
+         Just (MetaInlines ils) -> stringifyInlines ils
          Just (MetaBlocks bs)   -> stringify bs
          Just (MetaBool b)      -> T.pack (show b)
          _                      -> ""
@@ -630,6 +700,7 @@ toSubscript '-' = Just '\x208B'
 toSubscript '=' = Just '\x208C'
 toSubscript '(' = Just '\x208D'
 toSubscript ')' = Just '\x208E'
+toSubscript '\x2212' = Just '\x208B' -- unicode minus
 toSubscript c
   | c >= '0' && c <= '9' =
                  Just $ chr (0x2080 + (ord c - 48))
@@ -669,6 +740,10 @@ endsWithPlain xs =
     Just Plain{} -> True
     Just (BulletList is) -> maybe False endsWithPlain (lastMay is)
     Just (OrderedList _ is) -> maybe False endsWithPlain (lastMay is)
+    Just (DefinitionList defs) ->
+      case lastMay defs of
+        Just (_, ds) -> maybe False endsWithPlain (lastMay ds)
+        Nothing      -> False
     _ -> False
 
 -- | Convert the relevant components of a new-style table (with block
@@ -752,12 +827,13 @@ splitSentences = go . toList
   isSentenceEnding t =
     case T.unsnoc t of
       Just (t',c)
-        | c == '.' || c == '!' || c == '?'
+        | c == '.'
         , not (isInitial t') -> True
+        | c == '!' || c == '?' -> True
         | c == ')' || c == ']' || c == '"' || c == '\x201D' ->
            case T.unsnoc t' of
-             Just (t'',d) -> d == '.' || d == '!' || d == '?' &&
-                             not (isInitial t'')
+             Just (t'',d) -> (d == '.' && not (isInitial t''))
+                               || d == '!' || d == '?'
              _ -> False
       _ -> False
    where
@@ -767,43 +843,53 @@ splitSentences = go . toList
 -- and modify internal links accordingly. (Yes, XML allows an
 -- underscore, but HTML 4 doesn't, so we are more conservative.)
 ensureValidXmlIdentifiers :: Pandoc -> Pandoc
-ensureValidXmlIdentifiers = walk fixLinks . walkAttr fixIdentifiers
+ensureValidXmlIdentifiers = walk goInline . walk goBlock
  where
-  fixIdentifiers (ident, classes, kvs) =
+  fixAttr (ident, classes, kvs) =
     (case T.uncons ident of
       Nothing -> ident
       Just (c, _) | isLetter c -> ident
       _ -> "id_" <> ident,
      classes, kvs)
-  needsFixing src =
+  fixSrc src =
     case T.uncons src of
       Just ('#',t) ->
         case T.uncons t of
-          Just (c,_) | not (isLetter c) -> Just ("#id_" <> t)
-          _ -> Nothing
-      _ -> Nothing
-  fixLinks (Link attr ils (src, tit))
-    | Just src' <- needsFixing src = Link attr ils (src', tit)
-  fixLinks (Image attr ils (src, tit))
-    | Just src' <- needsFixing src = Image attr ils (src', tit)
-  fixLinks x = x
+          Just (c,_) | not (isLetter c) -> "#id_" <> t
+          _ -> src
+      _ -> src
 
--- | Walk Pandoc document, modifying attributes.
-walkAttr :: (Attr -> Attr) -> Pandoc -> Pandoc
-walkAttr f = walk goInline . walk goBlock
- where
-  goInline (Span attr ils) = Span (f attr) ils
-  goInline (Link attr ils target) = Link (f attr) ils target
-  goInline (Image attr ils target) = Image (f attr) ils target
-  goInline (Code attr txt) = Code (f attr) txt
+  goInline (Span attr ils) = Span (fixAttr attr) ils
+  goInline (Link attr ils (src, tit)) = Link (fixAttr attr) ils (fixSrc src, tit)
+  goInline (Image attr ils (src, tit)) =
+    Image (fixAttr attr) ils (fixSrc src, tit)
+  goInline (Code attr txt) = Code (fixAttr attr) txt
   goInline x = x
 
-  goBlock (Header lev attr ils) = Header lev (f attr) ils
-  goBlock (CodeBlock attr txt) = CodeBlock (f attr) txt
+  goBlock (Header lev attr ils) = Header lev (fixAttr attr) ils
+  goBlock (CodeBlock attr txt) = CodeBlock (fixAttr attr) txt
   goBlock (Table attr cap colspecs thead tbodies tfoot) =
-    Table (f attr) cap colspecs thead tbodies tfoot
-  goBlock (Div attr bs) = Div (f attr) bs
+    Table (fixAttr attr) cap colspecs
+      (goTableHead thead) (map goTableBody tbodies) (goTableFoot tfoot)
+  goBlock (Div attr bs) = Div (fixAttr attr) bs
+  goBlock (Figure attr cap bs) = Figure (fixAttr attr) cap bs
   goBlock x = x
+
+  goTableHead (TableHead attr rows) = TableHead (fixAttr attr) (map goRow rows)
+  goTableBody (TableBody attr rhc hd bd) =
+    TableBody (fixAttr attr) rhc (map goRow hd) (map goRow bd)
+  goTableFoot (TableFoot attr rows) = TableFoot (fixAttr attr) (map goRow rows)
+  goRow (Row attr cells) = Row (fixAttr attr) (map goCell cells)
+  goCell (Cell attr align rowspan colspan bs) =
+    Cell (fixAttr attr) align rowspan colspan bs
+
+-- | Convert links to spans; most useful when writing elements that must not
+-- contain links, e.g. to avoid nested links.
+removeLinks :: [Inline] -> [Inline]
+removeLinks = walk go
+ where
+  go (Link attr ils _) = Span attr ils
+  go x = x
 
 -- | Set translations based on the `lang` in metadata.
 setupTranslations :: PandocMonad m => Meta -> m ()
@@ -823,8 +909,12 @@ isOrderedListMarker xs = not (T.null xs) && (T.last xs `elem` ['.',')']) &&
 toTaskListItem :: MonadPlus m => [Block] -> m (Bool, [Block])
 toTaskListItem (Plain (Str "☐":Space:ils):xs) = pure (False, Plain ils:xs)
 toTaskListItem (Plain (Str "☒":Space:ils):xs) = pure (True, Plain ils:xs)
+toTaskListItem (Plain [Str "☐"]:xs)           = pure (False, Plain []:xs)
+toTaskListItem (Plain [Str "☒"]:xs)           = pure (True, Plain []:xs)
 toTaskListItem (Para  (Str "☐":Space:ils):xs) = pure (False, Para ils:xs)
 toTaskListItem (Para  (Str "☒":Space:ils):xs) = pure (True, Para ils:xs)
+toTaskListItem (Para  [Str "☐"]:xs)           = pure (False, Para []:xs)
+toTaskListItem (Para  [Str "☒"]:xs)           = pure (True, Para []:xs)
 toTaskListItem _                              = mzero
 
 -- | Add an opener and closer to a Doc. If the Doc begins or ends
@@ -848,3 +938,68 @@ delimited opener closer content =
   toList (Concat (Concat a b) c) = toList (Concat a (Concat b c))
   toList (Concat a b) = a : toList b
   toList x = [x]
+
+-- | Determine whether all rows and their cells are empty.
+allRowsEmpty :: [Row] -> Bool
+allRowsEmpty = all isEmptyRow
+ where
+  isEmptyRow (Row _ cells) = all isEmptyCell cells
+  isEmptyCell (Cell _ _ _ _ blocks) = null blocks
+
+-- | Concatenates the header and body Rows of a List of TableBody into a flat
+-- List of Rows.
+tableBodiesToRows :: [TableBody] -> [Row]
+tableBodiesToRows = concatMap tableBodyToRows
+  where
+    tableBodyToRows (TableBody _ _ headerRows bodyRows) = headerRows ++ bodyRows
+
+-- | Insert the current span information of a table cell to keep track of it in
+-- subsequent rows.
+--
+-- If 'RowSpan' @> 1@, the current span information will be inserted. Otherwise
+-- the previous span information will be left unchanged.
+--
+-- Use 'takePreviousSpansAtColumn' to take previous span information at
+-- subsequent rows. Use 'decrementTrailingRowSpans' to handle previous trailing
+-- spans at the end of a row.
+--
+-- For writers that need to manually apply the 'RowSpan' of cells over multiple
+-- rows or otherwise have to keep track of it.
+insertCurrentSpansAtColumn :: Int -> M.Map Int (RowSpan, ColSpan) -> RowSpan -> ColSpan -> M.Map Int (RowSpan, ColSpan)
+insertCurrentSpansAtColumn columnPosition previousSpans (RowSpan rowSpan) colSpan =
+  if (rowSpan > 1)
+    then M.insert columnPosition (RowSpan rowSpan - 1, colSpan) previousSpans -- Minus its own row.
+    else previousSpans
+
+-- | Take previous span information at a column position that was added with
+-- 'insertCurrentSpansAtColumn' if available.
+--
+-- If the previous 'RowSpan' @>= 1@, this will return 'Just' the previous
+-- 'ColSpan' and an adjusted span information where that 'RowSpan' is either
+-- decremented or deleted if it would fall to 0. Otherwise this will return
+-- 'Nothing'.
+takePreviousSpansAtColumn :: Int -> M.Map Int (RowSpan, ColSpan) -> Maybe (ColSpan, M.Map Int (RowSpan, ColSpan))
+takePreviousSpansAtColumn columnPosition previousSpans
+  | Just previous@(RowSpan previousRowSpan, previousColSpan) <- M.lookup columnPosition previousSpans
+  , previousRowSpan >= 1 = Just (previousColSpan, decrementPreviousRowSpans previous)
+  | otherwise = Nothing
+ where
+  decrementPreviousRowSpans (RowSpan previousRowSpan, previousColSpan) =
+    if previousRowSpan > 1
+      then M.insert columnPosition (RowSpan previousRowSpan - 1, previousColSpan) previousSpans
+      else M.delete columnPosition previousSpans
+
+-- | Decrement all previously tracked trailing 'RowSpan' elements at or after a
+-- column position.
+--
+-- For handling previous row spans that are next to the end of a row's cells
+-- that were previously added with 'insertCurrentSpansAtColumn'.
+decrementTrailingRowSpans :: Int -> M.Map Int (RowSpan, ColSpan) -> M.Map Int (RowSpan, ColSpan)
+decrementTrailingRowSpans columnPosition = M.mapMaybeWithKey decrementTrailing
+  where
+    decrementTrailing previousColumnPosition previousSpan@(RowSpan rowSpan, colSpan)
+      | previousColumnPosition >= columnPosition && rowSpan >= 1 =
+          if rowSpan > 1
+            then Just (RowSpan rowSpan - 1, colSpan)
+            else Nothing  -- span is used up; drop it instead of keeping a 0 entry
+      | otherwise = Just previousSpan

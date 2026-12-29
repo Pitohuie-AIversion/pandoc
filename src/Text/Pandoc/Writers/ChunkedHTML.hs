@@ -16,7 +16,7 @@ module Text.Pandoc.Writers.ChunkedHTML (
   ) where
 import Text.Pandoc.Definition
 import Text.Pandoc.Options (WriterOptions(..))
-import Text.Pandoc.Shared (stringify, tshow)
+import Text.Pandoc.Shared (stringifyInlines, tshow)
 import Text.Pandoc.Class (PandocMonad, getPOSIXTime, runPure,
                           fetchItem, insertMedia, getMediaBag)
 import Text.Pandoc.MediaBag (mediaItems)
@@ -31,14 +31,15 @@ import qualified Data.Text.Encoding as TE
 import Text.Pandoc.Writers.HTML (writeHtml5String)
 import Codec.Archive.Zip (Entry, addEntryToArchive, emptyArchive, toEntry,
                           fromArchive)
-import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
 import Text.DocTemplates (Context(..), Val(..))
 import Text.DocLayout (literal)
 import Text.Pandoc.Writers.Shared (defField)
 import Data.Aeson (toJSON, encode)
 import System.FilePath (isRelative, normalise)
 import Data.List (isInfixOf)
-import Text.Pandoc.Walk (walkM)
+import Text.Pandoc.Walk (walk, walkM)
+import qualified Data.Set as Set
 import Text.Pandoc.Builder (setMeta)
 import Text.Pandoc.Templates (compileTemplate, WithDefaultPartials(..))
 import Control.Monad.Except (throwError)
@@ -53,7 +54,8 @@ writeChunkedHTML opts (Pandoc meta blocks) = do
   epochtime <- floor <$> getPOSIXTime
   let toMediaEntry (fp, _mt, bs) = toEntry fp epochtime bs
   mediaEntries <- map toMediaEntry . mediaItems <$> getMediaBag
-  let chunkedDoc = splitIntoChunks (writerChunkTemplate opts)
+  let chunkedDoc = addIdPrefix (writerIdentifierPrefix opts) $
+                   splitIntoChunks (writerChunkTemplate opts)
                      True
                      (Just 1)
                      (writerSplitLevel opts)
@@ -107,6 +109,28 @@ writeChunkedHTML opts (Pandoc meta blocks) = do
   return $ fromArchive archive
 
 
+-- The HTML writer adds the identifier prefix to links of the form
+-- @#ident@, but not to links of the form @chunk.html#ident@ that
+-- result from splitting the document into chunks, so we add it here
+-- (#12200).
+addIdPrefix :: Text -> ChunkedDoc -> ChunkedDoc
+addIdPrefix prefix chunkedDoc
+  | T.null prefix = chunkedDoc
+  | otherwise =
+      chunkedDoc{ chunkedTOC = fmap (\s -> s{ secPath = fixPath (secPath s) })
+                                 (chunkedTOC chunkedDoc)
+                , chunkedChunks = map (walk fixLink) (chunkedChunks chunkedDoc) }
+ where
+  paths = Set.fromList $ map (T.pack . chunkPath) (chunkedChunks chunkedDoc)
+  fixPath src =
+    case T.breakOn "#" src of
+      (p, frag) | Just ('#', ident) <- T.uncons frag
+                , p `Set.member` paths
+                -> p <> "#" <> prefix <> ident
+      _ -> src
+  fixLink (Link attr ils (src, tit)) = Link attr ils (fixPath src, tit)
+  fixLink il = il
+
 -- We include in the zip only local media that is in the working directory
 -- or below.
 addMedia :: PandocMonad m => Inline -> m Inline
@@ -133,20 +157,21 @@ chunkToEntry opts meta topChunk chunk = do
  where
   opts' = opts{ writerVariables =
                   addContextVars opts' topChunk chunk $ writerVariables opts }
-  meta' = setMeta "pagetitle" (MetaString (stringify $ chunkHeading chunk)) meta
+  meta' = setMeta "pagetitle"
+            (MetaString (stringifyInlines $ chunkHeading chunk)) meta
   blocks = chunkContents chunk
 
 tocTreeToContext :: Tree SecInfo -> Context Text
 tocTreeToContext (Node secinfo subs) =
-  Context $ M.fromList
+  Context $ OM.fromList
   [ ("section", MapVal $ secInfoToContext secinfo)
   , ("subsections", ListVal $ map (MapVal . tocTreeToContext) subs)
   ]
 
 secInfoToContext :: SecInfo -> Context Text
 secInfoToContext sec =
-  Context $ M.fromList
-  [ ("title", SimpleVal $ literal $ stringify $ secTitle sec)
+  Context $ OM.fromList
+  [ ("title", SimpleVal $ literal $ stringifyInlines $ secTitle sec)
   , ("number", maybe NullVal (SimpleVal . literal) (secNumber sec))
   , ("id", SimpleVal $ literal $ secId sec)
   , ("path", SimpleVal $ literal $ secPath sec)
@@ -166,7 +191,7 @@ addContextVars opts topChunk chunk context =
     $ context
  where
   navlinks ch = toMapVal [("url", formatPath ch), ("title", formatHeading ch)]
-  toMapVal = MapVal . Context . M.fromList
+  toMapVal = MapVal . Context . OM.fromList
   formatPath = SimpleVal . literal . T.pack . chunkPath
   formatHeading ch = SimpleVal . literal . either (const "") id . runPure $
     writeHtml5String opts{ writerTemplate = Nothing }

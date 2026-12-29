@@ -17,41 +17,60 @@ Conversion of 'Pandoc' format into Typst markup
 module Text.Pandoc.Writers.Typst (
     writeTypst
   ) where
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Text.Pandoc.Definition
-import Text.Pandoc.Class ( PandocMonad)
+import Text.Pandoc.Class ( PandocMonad, report, runPure, fetchItem )
 import Text.Pandoc.ImageSize ( dimension, Dimension(Pixel), Direction(..),
                                showInInch )
 import Text.Pandoc.Options ( WriterOptions(..), WrapOption(..), isEnabled,
-                             CaptionPosition(..) )
+                             CaptionPosition(..), HighlightMethod(..) )
 import Data.Text (Text)
 import Data.List (intercalate, intersperse)
 import Data.Bifunctor (first, second)
 import Network.URI (unEscapeString)
 import qualified Data.Text as T
+import Control.Monad (unless, when)
 import Control.Monad.State ( StateT, evalStateT, gets, modify )
 import Text.Pandoc.Writers.Shared ( lookupMetaInlines, lookupMetaString,
                                     metaToContext, defField, resetField,
-                                    setupTranslations )
-import Text.Pandoc.Shared (isTightList, orderedListMarkers, tshow)
+                                    setupTranslations, getLang,
+                                    renderWithTemplate )
+import Text.Pandoc.Shared (isTightList, orderedListMarkers, tshow,
+                           stringifyInlines, stringify)
+import Text.Pandoc.Highlighting (highlight, formatTypstBlock, formatTypstInline,
+                                 styleToTypst)
 import Text.Pandoc.Translations (Term(Abstract), translateTerm)
+import Text.Pandoc.Error (PandocError(PandocSomeError))
 import Text.Pandoc.Walk (query)
 import Text.Pandoc.Writers.Math (convertMath)
 import qualified Text.TeXMath as TM
 import Text.DocLayout
-import Text.DocTemplates (renderTemplate)
 import Text.Pandoc.Extensions (Extension(..))
+import Text.Pandoc.Logging (LogMessage(..))
+import qualified Text.Pandoc.UTF8 as UTF8
 import Text.Collate.Lang (Lang(..), parseLang)
 import Text.Printf (printf)
+import Text.Read (readMaybe)
 import Data.Char (isDigit)
 import Data.Maybe (fromMaybe)
 import Unicode.Char (isXIDContinue)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Lazy as BL
+import qualified Data.Text.Encoding as TE
 
 -- | Convert Pandoc to Typst.
+{-# SPECIALIZE writeTypst :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeTypst :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeTypst options document =
   evalStateT (pandocToTypst options document)
     WriterState{ stOptions = options,
-                 stEscapeContext = NormalContext }
+                 stEscapeContext = NormalContext,
+                 stHighlighting = False,
+                 stCsl = False,
+                 stCslHangingIndent = Nothing,
+                 stCslEntrySpacing = Nothing
+               }
 
 data EscapeContext = NormalContext | TermContext
   deriving (Show, Eq)
@@ -59,16 +78,18 @@ data EscapeContext = NormalContext | TermContext
 data WriterState =
   WriterState {
     stOptions :: WriterOptions,
-    stEscapeContext :: EscapeContext }
+    stEscapeContext :: EscapeContext,
+    stHighlighting :: Bool,
+    stCsl :: Bool,
+    stCslHangingIndent :: Maybe Text,
+    stCslEntrySpacing :: Maybe Text
+    }
 
 type TW m = StateT WriterState m
 
 pandocToTypst :: PandocMonad m
               => WriterOptions -> Pandoc -> TW m Text
 pandocToTypst options (Pandoc meta blocks) = do
-  let colwidth = if writerWrapText options == WrapAuto
-                    then Just $ writerColumns options
-                    else Nothing
   setupTranslations meta
   metadata <- metaToContext options
               blocksToTypst
@@ -83,7 +104,10 @@ pandocToTypst options (Pandoc meta blocks) = do
                            Cite cs _ -> map citationId cs
                            _         -> [])
                   $ lookupMetaInlines "nocite" meta
-
+  hasHighlighting <- gets stHighlighting
+  hasCslSettings <- gets stCsl
+  cslHangingIndent <- gets stCslHangingIndent
+  cslEntrySpacing <- gets stCslEntrySpacing
   let context = defField "body" main
               $ defField "toc" (writerTableOfContents options)
               $ (if isEnabled Ext_citations options
@@ -91,18 +115,28 @@ pandocToTypst options (Pandoc meta blocks) = do
                        . defField "nocite-ids" (filter (/= "*") nociteIds)
                        . defField "full-bibliography" ("*" `elem` nociteIds)
                     else id)
-              $ (case lookupMetaString "lang" meta of
-                    "" -> id
-                    lang ->
+              $ (case getLang options meta of
+                    Nothing -> id
+                    Just lang ->
                       case parseLang lang of
                         Left _ -> id
                         Right l ->
                           resetField "lang" (langLanguage l) .
                           maybe id (resetField "region") (langRegion l))
               $ defField "csl" (lookupMetaString "citation-style" meta) -- #10661
+              $ defField "csl-settings" hasCslSettings
+              $ maybe id (defField "csl-hanging-indent") cslHangingIndent
+              $ maybe id (defField "csl-entry-spacing") cslEntrySpacing
               $ defField "smart" (isEnabled Ext_smart options)
               $ defField "abstract-title" abstractTitle
               $ defField "toc-depth" (tshow $ writerTOCDepth options)
+              $ (if hasHighlighting
+                    then case writerHighlightMethod options of
+                           Skylighting sty ->
+                              defField "highlighting-definitions"
+                                (T.stripEnd $ styleToTypst sty)
+                           _ -> id
+                    else id)
               $ defField "figure-caption-position"
                    (toPosition $ writerFigureCaptionPosition options)
               $ defField "table-caption-position"
@@ -112,14 +146,14 @@ pandocToTypst options (Pandoc meta blocks) = do
                     then defField "section-numbering" ("1.1.1.1.1" :: Text)
                     else id)
               metadata
-  return $ render colwidth $
-    case writerTemplate options of
-       Nothing  -> main
-       Just tpl -> renderTemplate tpl context
+  return $ renderWithTemplate options context main
 
 pickTypstAttrs :: [(Text, Text)] -> ([(Text, Text)],[(Text, Text)])
 pickTypstAttrs = foldr go ([],[])
   where
+    go ("lang",lang)
+      | Right l <- parseLang lang
+      = second (("lang", tshow  (langLanguage l)):)
     go (k,v) =
       case T.splitOn ":" k of
         ["typst", "text", x] -> second ((x,v):)
@@ -146,10 +180,10 @@ toTypstTextElement typstTextAttrs content = "#text" <> toTypstPropsListParens ty
 
 toTypstSetText :: [(Text, Text)] -> Doc Text
 toTypstSetText [] = ""
-toTypstSetText typstTextAttrs = "set text" <> parens (toTypstPropsListSep typstTextAttrs) <> "; "
+toTypstSetText typstTextAttrs = "set text" <> parens (toTypstPropsListSep typstTextAttrs) <> ";"
 
 toTypstPoundSetText :: [(Text, Text)] -> Doc Text
-toTypstPoundSetText [] = ""
+toTypstPoundSetText [] = mempty
 toTypstPoundSetText typstTextAttrs = "#" <> toTypstSetText typstTextAttrs
 
 toTypstBracesSetText :: [(Text, Text)] -> Doc Text -> Doc Text
@@ -165,9 +199,11 @@ blockToTypst block =
     Plain inlines -> inlinesToTypst inlines
     Para inlines -> do
       ($$ blankline) <$> inlinesToTypst inlines
-    Header level (ident,cls,_) inlines -> do
+    Header level (ident,cls,kvs) inlines -> do
       contents <- inlinesToTypst inlines
-      let lab = toLabel FreestandingLabel ident
+      let lab = case lookup "typst-label" kvs of
+                  Just l -> toLabel FreestandingLabel l
+                  Nothing  -> toLabel FreestandingLabel ident
       let headingAttrs =
             ["outlined: false" | "unlisted" `elem` cls] ++
             ["numbering: none" | "unnumbered" `elem` cls]
@@ -183,8 +219,8 @@ blockToTypst block =
     RawBlock fmt str ->
       case fmt of
         Format "typst" -> return $ literal str
-        _ -> return mempty
-    CodeBlock (_,cls,_) code -> do
+        _ -> mempty <$ report (BlockNotRendered block)
+    CodeBlock (ident,cls,kvs) code -> do
       let go :: Char -> (Int, Int) -> (Int, Int)
           go '`' (longest, current) =
             let !new = current + 1 in (max longest new, new)
@@ -194,7 +230,19 @@ blockToTypst block =
       let lang = case cls of
                    (cl:_) -> literal cl
                    _ -> mempty
-      return $ fence <> lang <> cr <> literal code <> cr <> fence <> blankline
+      opts <-  gets stOptions
+      case writerHighlightMethod opts of
+        Skylighting _ ->
+          case highlight (writerSyntaxMap opts) formatTypstBlock
+                (ident,cls ++ ["default"],kvs) code of
+            Left msg -> do
+              unless (T.null msg) $ report $ CouldNotHighlight msg
+              return $ fence <> lang <> cr <> literal code <> cr <> fence <> blankline
+            Right h -> do
+              modify (\s -> s{ stHighlighting = True })
+              return (literal h)
+        NoHighlighting -> return $ fence <> cr <> literal code <> cr <> fence <> blankline
+        _ -> return $ fence <> lang <> cr <> literal code <> cr <> fence <> blankline
     LineBlock lns -> do
       contents <- inlinesToTypst (intercalate [LineBreak] lns)
       return $ contents <> blankline
@@ -202,7 +250,7 @@ blockToTypst block =
       contents <- blocksToTypst blocks
       return $ "#quote(block: true)[" $$ chomp contents $$ "]" $$ blankline
     HorizontalRule ->
-      return $ blankline <> "#horizontalrule" <> blankline
+      return $ blankline <> "#divider()" <> blankline
     OrderedList attribs items -> do
       let addBlock = case attribs of
                        (1, DefaultStyle, DefaultDelim) -> id
@@ -231,10 +279,15 @@ blockToTypst block =
       return $ (if isTightList items
                    then vcat items'
                    else vsep items') $$ blankline
-    DefinitionList items ->
-      ($$ blankline) . vsep <$> mapM defListItemToTypst items
+    DefinitionList items -> do
+      let concat' = if all (isTightList . snd) items
+                    then vcat
+                    else vsep
+      ($$ blankline) . concat' <$> mapM defListItemToTypst items
     Table (ident,tabclasses,tabkvs) (Caption _ caption) colspecs thead tbodies tfoot -> do
-      let lab = toLabel FreestandingLabel ident
+      let lab = case lookup "typst-label" tabkvs of
+                  Just l -> toLabel FreestandingLabel l
+                  Nothing -> toLabel FreestandingLabel ident
       capt' <- if null caption
                   then return mempty
                   else do
@@ -283,7 +336,7 @@ blockToTypst block =
                      ColSpan n -> [ "colspan: " <> tshow n ]) ++
                   map formatTypstProp typstAttrs2
             cellContents <- blocksToTypst bs
-            let contents2 = brackets (toTypstPoundSetText typstTextAttrs <> cellContents)
+            let contents2 = brackets (toTypstPoundSetText typstTextAttrs $$ cellContents)
             pure $ if null cellattrs
                       then contents2
                       else "table.cell" <>
@@ -322,28 +375,32 @@ blockToTypst block =
                 $$ footer
             )
             $$ ")"
-      return $ if "typst:no-figure" `elem` tabclasses
-        then toTypstBracesSetText typstTextAttrs table
-        else "#figure("
-            $$
-            nest 2
-            ("align(center)[" <> toTypstPoundSetText typstTextAttrs <> "#" <> table <> "]"
-              $$ capt'
-              $$ typstFigureKind
-              $$ ")")
-            $$ lab
-          $$ blankline
-    Figure (ident,_,_) (Caption _mbshort capt) blocks -> do
+      return $
+        (if "typst:no-figure" `elem` tabclasses
+            then toTypstBracesSetText typstTextAttrs table
+            else "#figure("
+                 $$
+                 nest 2
+                 ("align(center)[" <> toTypstPoundSetText typstTextAttrs <> "#" <> table <> "]"
+                   $$ capt'
+                   $$ typstFigureKind
+                   $$ ")"))
+        $$ lab
+        $$ blankline
+    Figure (ident,_,kvs) (Caption _mbshort capt) blocks -> do
       caption <- blocksToTypst capt
       opts <-  gets stOptions
+      let toImage (Image attr inlines (src, _)) =
+            Just $ mkImage opts False src attr (getAlt attr inlines)
+          toImage _ = Nothing
       contents <- case blocks of
                      -- don't need #box around block-level image
-                     [Para [Image attr _ (src, _)]]
-                       -> pure $ mkImage opts False src attr
-                     [Plain [Image attr _ (src, _)]]
-                       -> pure $ mkImage opts False src attr
+                     [Para [img]] | Just i <- toImage img -> pure i
+                     [Plain [img]] | Just i <- toImage img -> pure i
                      _ -> brackets <$> blocksToTypst blocks
-      let lab = toLabel FreestandingLabel ident
+      let lab = case lookup "typst-label" kvs of
+                  Just l -> toLabel FreestandingLabel l
+                  Nothing -> toLabel FreestandingLabel ident
       return $ "#figure(" <> nest 2 ((contents <> ",")
                                      $$
                                      ("caption: [" $$ nest 2 caption $$ "]")
@@ -351,20 +408,26 @@ blockToTypst block =
                           $$ ")" $$ lab $$ blankline
     Div (ident,_,_) (Header lev ("",cls,kvs) ils:rest) ->
       blocksToTypst (Header lev (ident,cls,kvs) ils:rest)
-    Div (ident,_,kvs) blocks -> do
-      let lab = toLabel FreestandingLabel ident
+    Div (ident,cls,kvs) blocks -> do
+      let lab = case lookup "typst-label" kvs of
+                  Just l -> toLabel FreestandingLabel l
+                  Nothing -> toLabel FreestandingLabel ident
       let (typstAttrs,typstTextAttrs) = pickTypstAttrs kvs
-      -- Handle lang attribute for Div elements
-      let langAttrs = case lookup "lang" kvs of
-                        Nothing -> []
-                        Just lang -> case parseLang lang of
-                                       Left _ -> []
-                                       Right l -> [("lang",
-                                                    tshow (langLanguage l))]
-      let allTypstTextAttrs = typstTextAttrs ++ langAttrs
+      when ("csl-bib-body" `elem` cls) $
+        modify $ \st -> st{ stCsl = True
+                          , stCslEntrySpacing =
+                              case lookup "entry-spacing" kvs >>=
+                                     readMaybe . T.unpack of
+                                Just (n :: Int) -> Just $ tshow n <> "em"
+                                Nothing -> Nothing
+                          , stCslHangingIndent =
+                              if "hanging-indent" `elem` cls
+                                 then Just "1.5em"
+                                 else Nothing }
       contents <- blocksToTypst blocks
       return $ "#block" <> toTypstPropsListParens typstAttrs <> "["
-        $$ toTypstPoundSetText allTypstTextAttrs <> contents
+        $$ toTypstPoundSetText typstTextAttrs
+        $$ contents
         $$ ("]" <+> lab)
 
 defListItemToTypst :: PandocMonad m => ([Inline], [[Block]]) -> TW m (Doc Text)
@@ -373,7 +436,10 @@ defListItemToTypst (term, defns) = do
   term' <- inlinesToTypst term
   modify $ \st -> st{ stEscapeContext = NormalContext }
   defns' <- mapM blocksToTypst defns
-  return $ nowrap ("/ " <> term' <> ": " <> "#block[") $$
+  return $
+    case defns of
+      [[Plain _]] -> hang 4 (nowrap ("/ " <> term' <> ": ")) (vcat defns')
+      _ -> nowrap ("/ " <> term' <> ": " <> "#block[") $$
             chomp (vsep defns') $$ "]"
 
 listItemToTypst :: PandocMonad m => Int -> Doc Text -> [Block] -> TW m (Doc Text)
@@ -382,7 +448,29 @@ listItemToTypst ind marker blocks = do
   return $ hang ind (marker <> space) contents
 
 inlinesToTypst :: PandocMonad m => [Inline] -> TW m (Doc Text)
-inlinesToTypst ils = hcat <$> mapM inlineToTypst ils
+inlinesToTypst (i@(Span (ident,_,_) _):is) | not (T.null ident) =
+  -- insert a zero-width space U+200B before the label
+  -- because a typst label refers to preceding element (see #11568)
+  ("\x200B" <>) . hcat <$> mapM inlineToTypst (escapeParens (i:is))
+inlinesToTypst ils = hcat <$> mapM inlineToTypst (escapeParens ils)
+
+-- Add an escape before a parenthesis right after a non-space element.
+-- Otherwise we risk `#emph[test](3)` which will error. See #11210.
+escapeParens :: [Inline] -> [Inline]
+escapeParens [] = []
+escapeParens (s : x : xs)
+  | isSpacey s
+    = s : x : escapeParens xs
+escapeParens (Str t : xs)
+  | Just ('(',_) <- T.uncons t
+    = RawInline (Format "typst") "\\" : Str t : escapeParens xs
+escapeParens (x : xs) = x : escapeParens xs
+
+isSpacey :: Inline -> Bool
+isSpacey Space = True
+isSpacey SoftBreak = True
+isSpacey LineBreak = True
+isSpacey _ = False
 
 inlineToTypst :: PandocMonad m => Inline -> TW m (Doc Text)
 inlineToTypst inline =
@@ -398,7 +486,7 @@ inlineToTypst inline =
         WrapPreserve -> return cr
         WrapAuto     -> return space
         WrapNone     -> return space
-    LineBreak -> return (space <> "\\" <> cr)
+    LineBreak -> return (space <> "\\" <> space)
     Math mathType str -> do
       res <- convertMath TM.writeTypst mathType str
       case res of
@@ -410,17 +498,30 @@ inlineToTypst inline =
              case mathType of
                InlineMath -> return $ "$" <> literal r <> "$"
                DisplayMath -> return $ "$ " <> literal r <> " $"
-    Code (_,cls,_) code -> return $
-      case cls of
-        (lang:_) -> "#raw(lang:" <> doubleQuoted lang <>
-                        ", " <> doubleQuoted code <> ")" <> endCode
-        _ | T.any (=='`') code -> "#raw(" <> doubleQuoted code <> ")"
-                                     <> endCode
-          | otherwise -> "`" <> literal code <> "`"
+    Code (ident,cls,kvs) code -> do
+      opts <- gets stOptions
+      let defaultHighlightedCode =
+            case cls of
+              (lang:_) | writerHighlightMethod opts /= NoHighlighting
+                       -> "#raw(lang:" <> doubleQuoted lang <>
+                              ", " <> doubleQuoted code <> ")"
+              _ | T.any (=='`') code -> "#raw(" <> doubleQuoted code <> ")"
+                | otherwise -> "`" <> literal code <> "`"
+      case writerHighlightMethod opts of
+        Skylighting _ ->
+          case highlight (writerSyntaxMap opts) formatTypstInline
+                (ident,cls ++ ["default"],kvs) code of
+            Left msg -> do
+              unless (T.null msg) $ report $ CouldNotHighlight msg
+              return defaultHighlightedCode
+            Right h -> do
+              modify (\s -> s{ stHighlighting = True })
+              return (literal h)
+        _ -> return defaultHighlightedCode
     RawInline fmt str ->
       case fmt of
         Format "typst" -> return $ literal str
-        _ -> return mempty
+        _ -> mempty <$ report (InlineNotRendered inline)
     Strikeout inlines -> textstyle "#strike" inlines
     Emph inlines -> textstyle "#emph" inlines
     Underline inlines -> textstyle "#underline" inlines
@@ -429,7 +530,9 @@ inlineToTypst inline =
     Subscript inlines -> textstyle "#sub" inlines
     SmallCaps inlines -> textstyle "#smallcaps" inlines
     Span (ident,cls,kvs) inlines -> do
-      let lab = toLabel FreestandingLabel ident
+      let lab = case lookup "typst-label" kvs of
+                  Just l -> toLabel FreestandingLabel l
+                  Nothing -> toLabel FreestandingLabel ident
       let (_, typstTextAttrs) = pickTypstAttrs kvs
       contents <- inlinesToTypst inlines
       let addHl x = "#highlight" <> brackets x
@@ -462,7 +565,6 @@ inlineToTypst inline =
           -> if T.all isIdentChar ident
                 then pure $ literal $ "@" <> ident
                 else pure $ "#ref" <> parens (toLabel ArgumentLabel ident)
-                            <> endCode
         _ -> do
           contents <- inlinesToTypst inlines
           let dest = case T.uncons src of
@@ -471,17 +573,17 @@ inlineToTypst inline =
           pure $ "#link" <> parens dest <>
                     (if inlines == [Str src]
                           then mempty
-                          else nowrap $ brackets contents) <> endCode
-    Image attr _inlines (src,_tit) -> do
+                          else nowrap $ brackets contents)
+    Image attr inlines (src,_tit) -> do
       opts <-  gets stOptions
-      pure $ mkImage opts True src attr
+      pure $ mkImage opts True src attr (getAlt attr inlines)
     Note blocks -> do
       contents <- blocksToTypst blocks
-      return $ "#footnote" <> brackets (chomp contents) <> endCode
+      return $ "#footnote" <> brackets (chomp contents)
 
 -- see #9104; need box or image is treated as block-level
-mkImage :: WriterOptions -> Bool -> Text -> Attr -> Doc Text
-mkImage opts useBox src attr
+mkImage :: WriterOptions -> Bool -> Text -> Attr -> Maybe Text -> Doc Text
+mkImage opts useBox src attr mbAlt
   | useBox = "#box" <> parens coreImage
   | otherwise = coreImage
  where
@@ -495,15 +597,41 @@ mkImage opts useBox src attr
      (case dimension Width attr of
         Nothing -> mempty
         Just dim -> ", width: " <> showDim dim)
+  altAttr = case mbAlt of
+              Just alt -> ", alt: " <> doubleQuoted alt
+              Nothing -> mempty
   isData = "data:" `T.isPrefixOf` src'
-  dataSvg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><image xlink:href=\"" <> src' <> "\" /></svg>"
-  coreImage
-    | isData = "image.decode" <> parens(doubleQuoted dataSvg <> dimAttrs)
-    | otherwise = "image" <> parens (doubleQuoted src' <> dimAttrs)
+  eitherImageData = if isData
+                       then runPure (fetchItem src)
+                       else Left $ PandocSomeError "not a data URI"
+  toArray = literal . TE.decodeLatin1 . BL.toStrict . BB.toLazyByteString .
+              (\bs -> BB.char7 '(' <>
+                        mconcat (intersperse (BB.char7 ',')
+                                   (map BB.word8Dec (B.unpack bs))) <>
+                        BB.char7 ')')
+  attrs = dimAttrs <> altAttr
+  coreImage = "image" <> parens
+    (case eitherImageData of
+      Right (contents, Just "image/svg+xml")
+        -> "bytes" <> parens (doubleQuoted (UTF8.toText contents)) <> attrs
+      Right (bytes, _mime) -> "bytes" <> parens (toArray bytes) <> attrs
+      Left _ -> doubleQuoted src' <> attrs)
+
+-- | Extract alt text from image attributes and inlines.
+-- Use explicit alt attribute if present; otherwise use inlines.
+-- Empty alt="" means decorative image (no alt text).
+getAlt :: Attr -> [Inline] -> Maybe Text
+getAlt (_, _, kvs) imgInlines =
+  case lookup "alt" kvs of
+    Just "" -> Nothing  -- decorative
+    Just alt -> Just alt
+    Nothing -> case imgInlines of
+                 [] -> Nothing
+                 _ -> Just (stringifyInlines imgInlines)
 
 textstyle :: PandocMonad m => Doc Text -> [Inline] -> TW m (Doc Text)
 textstyle s inlines = do
-  (<> endCode) . (s <>) . brackets . fixInitialAfterBreakEscape
+  (s <>) . brackets . fixInitialAfterBreakEscape
     <$> inlinesToTypst inlines
 
 fixInitialAfterBreakEscape :: Doc Text -> Doc Text
@@ -522,15 +650,22 @@ isOrderedListMarker t = not (T.null ds) && rest == "."
 escapeTypst :: Bool -> EscapeContext -> Text -> Doc Text
 escapeTypst smart context t =
   (case T.uncons t of
-    Just (c, _)
+    Just (c, rest)
+      | c == ';' -> char '\\' -- see #9252
+      | c == '.'
+      , not (T.null rest) -> char '\\' -- see #11511
       | needsEscapeAtLineStart c || isOrderedListMarker t
         -> afterBreak "\\"
     _ -> mempty) <>
-  (literal (T.replace "//" "\\/\\/"
-    (if T.any needsEscape t
-        then T.concatMap escapeChar t
-        else t)))
+   literal (snd $ T.foldl' go ('\n', mempty) t)
   where
+    go (lastc, t') c
+      | needsEscape c = (c, t' <> escapeChar c)
+      | c == '-', lastc == '-', smart = (c, t' <> T.pack ['\\',c])
+      | c == '?', lastc == '-', smart = (c, t' <> T.pack ['\\',c])
+      | c == '.', lastc == '.', smart = (c, t' <> T.pack ['\\',c])
+      | c == '/', lastc == '/' = (c, t' <> T.pack ['\\',c])
+      | otherwise = (c, T.snoc t' c)
     escapeChar c
       | c == '\160' = "~"
       | c == '\8217', smart = "'" -- apostrophe
@@ -597,6 +732,9 @@ toCite cite = do
        suppl <- case citationSuffix cite of
                   [] -> pure mempty
                   suff -> brackets <$> inlinesToTypst (eatComma suff)
+       case citationPrefix cite of
+          [] -> pure ()
+          pref -> report $ NotRendered $ "citation prefix: " <> stringify pref
        pure $ "@" <> literal ident' <> suppl
      else do
        let label = if T.all isIdentChar ident'
@@ -613,7 +751,7 @@ toCite cite = do
        pure $ (if citationMode cite == SuppressAuthor  -- see #11044
                   then parens
                   else id)
-            $ "#cite" <> parens (label <> form <> suppl) <> endCode
+            $ "#cite" <> parens (label <> form <> suppl)
 
 doubleQuoted :: Text -> Doc Text
 doubleQuoted = doubleQuotes . literal . escape
@@ -622,9 +760,6 @@ doubleQuoted = doubleQuotes . literal . escape
   escapeChar '\\' = "\\\\"
   escapeChar '"' = "\\\""
   escapeChar c = T.singleton c
-
-endCode :: Doc Text
-endCode = beforeNonBlank ";"
 
 extractLabel :: Text -> Maybe Text
 extractLabel = go . T.unpack

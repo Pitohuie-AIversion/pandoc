@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE OverloadedStrings #-}
 {- |
 Module      : Text.Pandoc.Class.IO
@@ -37,32 +38,19 @@ module Text.Pandoc.Class.IO
 
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
-import Data.ByteString.Lazy (toChunks)
 import Data.Text (Text, pack, unpack)
 import Data.Time (TimeZone, UTCTime)
 import Data.Unique (hashUnique)
-import Network.Connection (TLSSettings(..))
-import qualified Network.TLS as TLS
-import qualified Network.TLS.Extra as TLS
-import Network.HTTP.Client
-       (httpLbs, Manager, responseBody, responseHeaders,
-        Request(port, host, requestHeaders), parseRequest, newManager)
-import Network.HTTP.Client.Internal (addProxy)
-import Network.HTTP.Client.TLS (mkManagerSettings)
-import Network.HTTP.Types.Header ( hContentType )
-import Network.Socket (withSocketsDo)
-import Network.URI (URI(..), parseURI, unEscapeString)
+import Network.URI (unEscapeString)
 import System.Directory (createDirectoryIfMissing)
-import System.Environment (getEnv)
-import System.FilePath ((</>), takeDirectory, normalise)
+import System.FilePath ((</>), takeDirectory, takeFileName, normalise, takeExtension)
 import qualified System.FilePath.Posix as Posix
 import System.IO (stderr)
 import System.IO.Error
 import System.Random (StdGen)
-import Text.Pandoc.Class.CommonState (CommonState (..))
+import Text.Pandoc.Class.IO.HTTP (openURL)
 import Text.Pandoc.Class.PandocMonad
-       (PandocMonad, getsCommonState, modifyCommonState,
-        getMediaBag, report, extractURIData)
+       (PandocMonad, getMediaBag, report)
 import Text.Pandoc.Definition (Pandoc, Inline (Image))
 import Text.Pandoc.Error (PandocError (..))
 import Text.Pandoc.Logging (LogMessage (..), messageVerbosity, showLogMessage)
@@ -72,7 +60,6 @@ import Text.Pandoc.Walk (walk)
 import qualified Control.Exception as E
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import qualified Data.CaseInsensitive as CI
 import qualified Data.Text as T
 import qualified Data.Time
 import qualified Data.Time.LocalTime
@@ -82,8 +69,7 @@ import qualified System.Environment as Env
 import qualified System.FilePath.Glob
 import qualified System.Random
 import qualified Text.Pandoc.UTF8 as UTF8
-import Data.Default (def)
-import System.X509 (getSystemCertificateStore)
+import Codec.Archive.Zip
 #ifndef EMBED_DATA_FILES
 import qualified Paths_pandoc as Paths
 #endif
@@ -124,62 +110,6 @@ newStdGen = liftIO System.Random.newStdGen
 newUniqueHash :: MonadIO m => m Int
 newUniqueHash = hashUnique <$> liftIO Data.Unique.newUnique
 
-getManager :: (PandocMonad m, MonadIO m) => m Manager
-getManager = do
-  mbManager <- getsCommonState stManager
-  disableCertificateValidation <- getsCommonState stNoCheckCertificate
-  case mbManager of
-    Just manager -> pure manager
-    Nothing -> do
-      manager <- liftIO $ do
-        certificateStore <- getSystemCertificateStore
-        let tlsSettings = TLSSettings $
-               (TLS.defaultParamsClient "localhost.localdomain" "80")
-                  { TLS.clientSupported = def{ TLS.supportedCiphers =
-                                               TLS.ciphersuite_default
-                                             , TLS.supportedExtendedMainSecret =
-                                                TLS.AllowEMS }
-                  , TLS.clientShared = def
-                      { TLS.sharedCAStore = certificateStore
-                      , TLS.sharedValidationCache =
-                          if disableCertificateValidation
-                             then TLS.ValidationCache
-                                   (\_ _ _ -> return TLS.ValidationCachePass)
-                                   (\_ _ _ -> return ())
-                             else def
-                      }
-                  }
-        let tlsManagerSettings = mkManagerSettings tlsSettings  Nothing
-        newManager tlsManagerSettings
-      modifyCommonState $ \st -> st{ stManager = Just manager }
-      pure manager
-
-openURL :: (PandocMonad m, MonadIO m) => Text -> m (B.ByteString, Maybe MimeType)
-openURL u
- | Just (URI{ uriScheme = "data:",
-              uriPath = upath }) <- parseURI (T.unpack u)
-     = pure $ extractURIData upath
- | otherwise = do
-     let toReqHeader (n, v) = (CI.mk (UTF8.fromText n), UTF8.fromText v)
-     customHeaders <- map toReqHeader <$> getsCommonState stRequestHeaders
-     report $ Fetching u
-     manager <- getManager
-     res <- liftIO $ E.try $ withSocketsDo $ do
-       proxy <- tryIOError (getEnv "http_proxy")
-       let addProxy' x = case proxy of
-                            Left _ -> return x
-                            Right pr -> parseRequest pr >>= \r ->
-                                return (addProxy (host r) (port r) x)
-       req <- parseRequest (unpack u) >>= addProxy'
-       let req' = req{requestHeaders = customHeaders ++ requestHeaders req}
-       resp <- httpLbs req' manager
-       return (B.concat $ toChunks $ responseBody resp,
-               UTF8.toText `fmap` lookup hContentType (responseHeaders resp))
-
-     case res of
-          Right r -> return r
-          Left e  -> throwError $ PandocHttpError u e
-
 -- | Read the lazy ByteString contents from a file path, raising an error on
 -- failure.
 readFileLazy :: (PandocMonad m, MonadIO m) => FilePath -> m BL.ByteString
@@ -219,30 +149,30 @@ getModificationTime = liftIOError System.Directory.getModificationTime
 -- | Output a log message.
 logOutput :: (PandocMonad m, MonadIO m) => LogMessage -> m ()
 logOutput msg = liftIO $ do
-  UTF8.hPutStr stderr $
-      "[" <> T.pack (show (messageVerbosity msg)) <> "] "
-  alertIndent $ T.lines $ showLogMessage msg
+  UTF8.hPutStrLn stderr $
+      "[" <> T.pack (show (messageVerbosity msg)) <> "] " <>
+      T.intercalate ("\n  ") (T.lines (showLogMessage msg))
 
--- | Prints the list of lines to @stderr@, indenting every but the first
--- line by two spaces.
-alertIndent :: [Text] -> IO ()
-alertIndent [] = return ()
-alertIndent (l:ls) = do
-  UTF8.hPutStrLn stderr l
-  mapM_ go ls
-  where go l' = do UTF8.hPutStr stderr "  "
-                   UTF8.hPutStrLn stderr l'
-
--- | Extract media from the mediabag into a directory.
+-- | Extract media from the mediabag into a directory (or a zip archive if the
+-- path supplied ends in @.zip@.
 extractMedia :: (PandocMonad m, MonadIO m) => FilePath -> Pandoc -> m Pandoc
-extractMedia dir d = do
+extractMedia path d = do
   media <- getMediaBag
   let items = mediaItems media
+  let (dir, mbZip) = case takeExtension path of
+                       ".zip" -> (takeDirectory path, Just (takeFileName path))
+                       _ -> (path, Nothing)
   if null items
     then return d
     else do
-      mapM_ (writeMedia dir) items
+      let archive = foldr addEntry emptyArchive items
+      case mbZip of
+        Just fname -> writeMedia dir
+                        (fname, "application/zip", fromArchive archive)
+        Nothing -> mapM_ (writeMedia dir) items
       return $ walk (adjustImagePath dir media) d
+ where
+  addEntry (fp, _mime, content) = addEntryToArchive (toEntry fp 0 content)
 
 -- | Write the contents of a media bag to a path.
 -- If the path contains URI escape sequences (percent-encoding),

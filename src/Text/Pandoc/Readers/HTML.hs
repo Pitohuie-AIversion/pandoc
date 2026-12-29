@@ -17,6 +17,7 @@ Conversion of HTML to 'Pandoc' document.
 module Text.Pandoc.Readers.HTML ( readHtml
                                 , htmlTag
                                 , htmlInBalanced
+                                , htmlElementInBalanced
                                 , isInlineTag
                                 , isBlockTag
                                 , isTextTag
@@ -33,14 +34,16 @@ import Data.Char (isAlphaNum, isLetter)
 import Data.Default (Default (..), def)
 import Data.Foldable (for_)
 import Data.List.Split (splitWhen)
-import Data.List (foldl')
+import qualified Data.List as L
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Either (partitionEithers)
 import Data.Monoid (First (..))
 import qualified Data.Set as Set
+import qualified Data.IntSet as IntSet
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Unsafe as TU
 import Network.URI (nonStrictRelativeTo, parseURIReference)
 import Text.HTML.TagSoup
 import Text.HTML.TagSoup.Match
@@ -59,25 +62,38 @@ import Text.Pandoc.Error
 import Text.Pandoc.Logging
 import Text.Pandoc.Options (
     Extension (Ext_epub_html_exts, Ext_empty_paragraphs, Ext_native_divs,
-               Ext_native_spans, Ext_raw_html, Ext_line_blocks, Ext_raw_tex),
+               Ext_native_spans, Ext_raw_html, Ext_line_blocks, Ext_raw_tex,
+               Ext_smart, Ext_tex_math_dollars,
+               Ext_tex_math_single_backslash, Ext_tex_math_double_backslash),
     ReaderOptions (readerExtensions, readerStripComments),
     extensionEnabled)
 import Text.Pandoc.Parsing hiding ((<|>))
 import Text.Pandoc.Shared (
     addMetaField, extractSpaces, htmlSpanLikeElements, renderTags',
-    safeRead, tshow, formatCode)
+    safeRead, tshow, formatCode, plainToPara)
 import Text.Pandoc.URI (escapeURI)
 import Text.Pandoc.Walk
 import Text.TeXMath (readMathML, writeTeX)
 import qualified Data.Sequence as Seq
+import Data.Maybe (fromMaybe, isJust)
 
 -- | Convert HTML-formatted string to 'Pandoc' document.
 readHtml :: (PandocMonad m, ToSources a)
          => ReaderOptions -- ^ Reader options
          -> a             -- ^ Input to parse
          -> m Pandoc
-readHtml opts inp = do
-  let tags = stripPrefixes $ canonicalizeTags $
+readHtml = readHtmlWithDepth 0
+
+-- Like 'readHtml', but starting at the given iframe nesting depth.
+-- Used to limit recursion when the contents of iframes are fetched
+-- and parsed (see pIframe).
+readHtmlWithDepth :: (PandocMonad m, ToSources a)
+                  => Int
+                  -> ReaderOptions
+                  -> a
+                  -> m Pandoc
+readHtmlWithDepth depth opts inp = do
+  let tags = forceTags $ stripPrefixes $ canonicalizeTags $
              parseTagsOptions parseOptions{ optTagPosition = True }
              (sourcesToText $ toSources inp)
       parseDoc = do
@@ -92,7 +108,7 @@ readHtml opts inp = do
   result <- flip runReaderT def $
        runParserT parseDoc
        (HTMLState def{ stateOptions = opts }
-         [] Nothing Set.empty [] M.empty opts False)
+         M.empty M.empty Nothing Set.empty [] M.empty opts False False depth)
        "source" tags
   case result of
     Right doc -> return doc
@@ -112,6 +128,32 @@ extractMain bs =
      | Just "main" <- lookup "role" kvs = [b]
    getMain _ = []
 
+-- | Evaluate the list of tags, and each tag's fields, before parsing.
+-- tagsoup builds the fields lazily from its own intermediate data,
+-- which would otherwise stay alive until the whole document has been
+-- converted.  And if the list were evaluated as the parser consumes
+-- it, each of its cells would be created after the one before it had
+-- been promoted to the old generation of the garbage collector, so
+-- the cells and tags would be promoted too, making GC much more
+-- expensive.
+forceTags :: [Tag Text] -> [Tag Text]
+forceTags ts = go ts `seq` ts
+ where
+  -- Each tag must be evaluated before the rest of the list, so that
+  -- tagsoup's intermediate data can be freed as we go.  (With
+  -- @foldr (\t r -> forceTag t `seq` r)@, GHC may evaluate the rest
+  -- of the list first, since 'seq' doesn't fix the order; some
+  -- optimizations of the reader made it do so.)
+  go [] = ()
+  go (t:rest) = case forceTag t of () -> go rest
+  forceTag t = case t of
+    TagOpen n as   -> n `seq` foldr (\(k, v) r -> k `seq` v `seq` r) () as
+    TagClose n     -> n `seq` ()
+    TagText x      -> x `seq` ()
+    TagComment x   -> x `seq` ()
+    TagWarning x   -> x `seq` ()
+    TagPosition r c -> r `seq` c `seq` ()
+
 -- Strip namespace prefixes on tags (not attributes)
 stripPrefixes :: [Tag Text] -> [Tag Text]
 stripPrefixes = map stripPrefix
@@ -121,21 +163,32 @@ stripPrefix (TagOpen s as) = TagOpen (T.takeWhileEnd (/=':') s) as
 stripPrefix (TagClose s)   = TagClose (T.takeWhileEnd (/=':') s)
 stripPrefix x = x
 
+-- A pure walk, since a monadic walk in the parser monad is costly
+-- for large documents.
 replaceNotes :: PandocMonad m => [Block] -> TagParser m [Block]
 replaceNotes bs = do
-  notes <- noteTable <$> getState
-  walkM (replaceNotes' notes) bs
+  st <- getState
+  let notes = noteTable st
+  let refPos = noteRefPos st
+  let missingRef (RawInline (Format "noteref") ref)
+        | ref `M.notMember` notes = [ref]
+      missingRef _ = []
+  -- eNoteref records the position of every note reference, so if
+  -- none was recorded, there is nothing to replace:
+  if M.null refPos
+     then return bs
+     else do
+       unless (M.null (refPos `M.difference` notes)) $
+         for_ (query missingRef bs) $ \ref -> do
+           -- the current position is at the end of the document by now:
+           pos <- maybe getPosition pure $ M.lookup ref refPos
+           logMessage $ ReferenceNotFound ref pos
+       return $ walk (replaceNote notes) bs
 
-replaceNotes' :: PandocMonad m
-              => [(Text, Blocks)] -> Inline -> TagParser m Inline
-replaceNotes' noteTbl (RawInline (Format "noteref") ref) =
-  maybe warnNotFound (pure . Note . B.toList) $ lookup ref noteTbl
- where
-  warnNotFound = do
-    pos <- getPosition
-    logMessage $ ReferenceNotFound ref pos
-    pure (Note [])
-replaceNotes' _ x = pure x
+replaceNote :: M.Map Text Blocks -> Inline -> Inline
+replaceNote noteTbl (RawInline (Format "noteref") ref) =
+  Note $ maybe [] B.toList $ M.lookup ref noteTbl
+replaceNote _ x = x
 
 setInChapter :: PandocMonad m => HTMLParser m s a -> HTMLParser m s a
 setInChapter = local (\s -> s {inChapter = True})
@@ -148,18 +201,21 @@ setInListItem :: PandocMonad m => HTMLParser m s a -> HTMLParser m s a
 setInListItem = local (\s -> s {inListItem = True})
 
 pHtml :: PandocMonad m => TagParser m Blocks
-pHtml = do
-  (TagOpen "html" attr) <- lookAhead pAny
-  for_ (lookup "lang" attr <|> lookup "xml:lang" attr) $
-    updateState . B.setMeta "lang" . B.text
-  pInTags "html" block
+pHtml = pDocumentElement "html"
 
 pBody :: PandocMonad m => TagParser m Blocks
-pBody = do
-  (TagOpen "body" attr) <- lookAhead pAny
+pBody = pDocumentElement "body"
+
+-- | Parses an @html@ or @body@ element.  Unlike 'pInTags', this
+-- doesn't use 'try', which would keep all the tags of the document
+-- alive (for backtracking) until the element has been parsed.
+-- Backtracking isn't needed, since 'block' doesn't fail on any tag.
+pDocumentElement :: PandocMonad m => Text -> TagParser m Blocks
+pDocumentElement name = do
+  TagOpen _ attr <- pSatisfy (matchTagOpen name [])
   for_ (lookup "lang" attr <|> lookup "xml:lang" attr) $
     updateState . B.setMeta "lang" . B.text
-  pInTags "body" block
+  mconcat <$> manyTill block (pCloses name <|> eof)
 
 pHead :: PandocMonad m => TagParser m Blocks
 pHead = pInTags "head" $ pTitle <|> pMetaTag <|> pBaseTag <|> (mempty <$ pAny)
@@ -222,7 +278,7 @@ block = ((do
         "h5" -> pHeader
         "h6" -> pHeader
         "blockquote" -> pBlockQuote
-        "pre" -> pCodeBlock
+        "pre" -> pCodeBlock <|> pPreBlock
         "ul" -> pBulletList
         "ol" -> pOrderedList
         "dl" -> pDefinitionList
@@ -237,12 +293,13 @@ block = ((do
           -> pLineBlock
           | otherwise
           -> pDiv
+        "aside" -> pDiv
         "section" -> pDiv
         "header" -> pDiv
         "main" -> pDiv
         "figure" -> pFigure
         "iframe" -> pIframe
-        "style" -> mempty <$ pHtmlBlock "style" -- see #10643
+        "style" -> pRawHtmlBlock
         "textarea" -> pRawHtmlBlock
         "switch"
           | epubExts
@@ -295,9 +352,9 @@ eFootnote = do
        _ -> False)
   let attr = toStringAttr attr'
   let ident = fromMaybe "" (lookup "id" attr)
-  content <- pInTags tag block
+  content <- local (\s -> s{ inNoteBody = True }) $ pInTags tag block
   updateState $ \s ->
-    s {noteTable = (ident, content) : noteTable s}
+    s {noteTable = M.insert ident content (noteTable s)}
 
 eFootnotes :: PandocMonad m => TagParser m Blocks
 eFootnotes = try $ do
@@ -330,6 +387,9 @@ eNoteref = try $ do
   ident <- case lookup "href" attr >>= T.uncons of
              Just ('#', rest) -> return rest
              _ -> mzero
+  pos <- getPosition
+  updateState $ \s ->
+    s{ noteRefPos = M.insertWith (\_new old -> old) ident pos (noteRefPos s) }
   _ <- manyTill pAny (pSatisfy (\case
                                    TagClose t -> t == tag
                                    _          -> False))
@@ -376,8 +436,9 @@ pListItem = setInListItem $ do
 
 pCheckbox :: PandocMonad m => TagParser m Inlines
 pCheckbox = do
-  TagOpen _ attr' <- pSatisfy $ matchTagOpen "input" [("type","checkbox")]
-  TagClose _ <- pSatisfy (matchTagClose "input")
+  -- <input> is a void element, so the closing tag is optional
+  TagOpen _ attr' <- pSelfClosing (=="input")
+                       (\as -> lookup "type" as == Just "checkbox")
   let attr = toStringAttr attr'
   let isChecked = isJust $ lookup "checked" attr
   let escapeSequence = B.str $ if isChecked then "\9746" else "\9744"
@@ -403,15 +464,23 @@ parseTypeAttr _   = DefaultStyle
 pOrderedList :: PandocMonad m => TagParser m Blocks
 pOrderedList = try $ do
   TagOpen _ attribs' <- pSatisfy (matchTagOpen "ol" [])
-  isNoteList <- inFootnotes <$> getState
+  -- an <ol> inside the body of a note is an ordered list, not the
+  -- list of notes (#11852):
+  inNotes <- inFootnotes <$> getState
+  inBody <- asks inNoteBody
+  let isNoteList = inNotes && not inBody
   let attribs = toStringAttr attribs'
   let start = fromMaybe 1 $ lookup "start" attribs >>= safeRead
   let style = fromMaybe DefaultStyle
          $  (parseTypeAttr      <$> lookup "type" attribs)
-        <|> (parseListStyleType <$> lookup "class" attribs)
+        <|> (lookup "class" attribs >>= pickClassStyle)
         <|> (parseListStyleType <$> (lookup "style" attribs >>= pickListStyle))
         where
           pickListStyle = pickStyleAttrProps ["list-style-type", "list-style"]
+          -- the list style may be one of several words in the class
+          -- attribute:
+          pickClassStyle = L.find (/= DefaultStyle)
+                             . map parseListStyleType . T.words
 
   -- note: if they have an <ol> or <ul> not in scope of a <li>,
   -- treat it as a list item, though it's not valid xhtml...
@@ -444,9 +513,9 @@ pDefListItem = try $ do
   terms <- many1 (try $ skipMany nonItem >> pInTags "dt" inline)
   defs  <- many1 (try $ skipMany nonItem >> pInTags "dd" block)
   skipMany nonItem
-  let term = foldl' (\x y -> if null x
-                                then trimInlines y
-                                else x <> B.linebreak <> trimInlines y)
+  let term = L.foldl' (\x y -> if null x
+                                  then trimInlines y
+                                  else x <> B.linebreak <> trimInlines y)
                     mempty terms
   return (term, map (fixPlains True) defs)
 
@@ -462,8 +531,6 @@ fixPlains inList bs = if any isParaish bs'
         isParaish OrderedList{}    = not inList
         isParaish DefinitionList{} = not inList
         isParaish _                = False
-        plainToPara (Plain xs) = Para xs
-        plainToPara x          = x
         bs' = B.toList bs
 
 pRawTag :: PandocMonad m => TagParser m Text
@@ -489,34 +556,42 @@ isDivLike "div"     = True
 isDivLike "section" = True
 isDivLike "header"  = True
 isDivLike "main"    = True
+isDivLike "aside"   = True
 isDivLike _         = False
 
 pDiv :: PandocMonad m => TagParser m Blocks
-pDiv = try $ do
+pDiv = do
   guardEnabled Ext_native_divs
-  TagOpen tag attr' <- lookAhead $ pSatisfy $ tagOpen isDivLike (const True)
+  TagOpen tag attr' <- pSatisfy $ tagOpen isDivLike (const True)
   let (ident, classes, kvs) = toAttr attr'
-  contents <- pInTags tag block
+  -- no 'try' here, since a div may contain the whole document
+  -- (see 'pDocumentElement'):
+  contents <- mconcat <$> manyTill block (pCloses tag <|> eof)
   let contents' = case B.unMany contents of
                     Header lev (hident,hclasses,hkvs) ils Seq.:<| rest
                         | hident == ident ->
                           B.Many $ Header lev ("",hclasses,hkvs) ils Seq.<| rest
                     _ -> contents
-  let classes' = if tag == "section"
-                    then "section":classes
-                    else classes
-      kvs' = if tag == "main" && isNothing (lookup "role" kvs)
-               then ("role", "main"):kvs
-               else kvs
+  let (classes', kvs') =
+        case tag of
+          "section" -> ("section":classes, kvs)
+          "aside" -> ("aside":classes, kvs)
+          "header" -> ("header":classes, kvs)
+          "main" | Nothing <- lookup "role" kvs -> (classes, ("role", "main"):kvs)
+          _ -> (classes, kvs)
   return $ B.divWith (ident, classes', kvs') contents'
 
 pIframe :: PandocMonad m => TagParser m Blocks
 pIframe = try $ do
   guardDisabled Ext_raw_html
   tag <- pSatisfy (tagOpen (=="iframe") (isJust . lookup "src"))
+  skipMany pBlank
   pCloses "iframe" <|> eof
   url <- canonicalizeUrl $ fromAttrib "src" tag
-  if T.null url
+  depth <- iframeDepth <$> getState
+  -- limit nesting depth, since iframes that (indirectly) embed
+  -- themselves would otherwise cause infinite recursion:
+  if T.null url || depth >= maxIframeDepth
      then ignore $ renderTags' [tag, TagClose "iframe"]
      else catchError
        (do (bs, mbMime) <- openURL url
@@ -525,7 +600,7 @@ pIframe = try $ do
                | "text/html" `T.isPrefixOf` mt -> do
                     let inp = UTF8.toText bs
                     opts <- readerOpts <$> getState
-                    Pandoc _ contents <- readHtml opts inp
+                    Pandoc _ contents <- readHtmlWithDepth (depth + 1) opts inp
                     return $ B.divWith ("",["iframe"],[]) $ B.fromList contents
                | "image/" `T.isPrefixOf` mt -> do
                     return $ B.divWith ("",["iframe"],[]) $
@@ -535,9 +610,12 @@ pIframe = try $ do
          logMessage $ CouldNotFetchResource url (renderError e)
          ignore $ renderTags' [tag, TagClose "iframe"])
 
+maxIframeDepth :: Int
+maxIframeDepth = 5
+
 pRawHtmlBlock :: PandocMonad m => TagParser m Blocks
 pRawHtmlBlock = do
-  raw <- pHtmlBlock "script" <|> pHtmlBlock "textarea"
+  raw <- pHtmlBlock "script" <|> pHtmlBlock "style" <|> pHtmlBlock "textarea"
           <|> pRawTag
   exts <- getOption readerExtensions
   if extensionEnabled Ext_raw_html exts && not (T.null raw)
@@ -607,7 +685,8 @@ pHrule :: PandocMonad m => TagParser m Blocks
 pHrule = do
   pSelfClosing (=="hr") (const True)
   inNotes <- inFootnotes <$> getState
-  return $ if inNotes
+  inBody <- asks inNoteBody
+  return $ if inNotes && not inBody
               then mempty
               else B.horizontalRule
 
@@ -642,21 +721,27 @@ pFigure = do
                         (B.simpleCaption (mconcat captions))
                         (mconcat rest)
 
+pPreBlock :: PandocMonad m => TagParser m Blocks
+pPreBlock = try $ do
+  pSatisfy (matchTagOpen "pre" [])
+  oldInPre <- inPre <$> getState
+  updateState $ \st -> st{ inPre = True }
+  contents <- mconcat <$> manyTill block (pCloses "pre" <|> eof)
+  updateState $ \st -> st{ inPre = oldInPre }
+  return contents
+
 pCodeBlock :: PandocMonad m => TagParser m Blocks
 pCodeBlock = try $ do
   TagOpen _ attr' <- pSatisfy (matchTagOpen "pre" [])
-  -- if the `pre` has no attributes, try if it is followed by a `code`
-  -- element and use those attributes if possible.
-  attr <- case attr' of
-    _:_ -> pure (toAttr attr')
-    []  -> option nullAttr $ do
-      TagOpen _ codeAttr <- pSatisfy (matchTagOpen "code" [])
-      pure $ toAttr
-        [ (k, v') | (k, v) <- codeAttr
-                    -- strip language from class
-                  , let v' = if k == "class"
-                             then fromMaybe v (T.stripPrefix "language-" v)
-                             else v ]
+  -- merge attributes of `pre` and `code` tags
+  TagOpen _ codeAttr <- pSatisfy (matchTagOpen "code" [])
+  let stripLanguagePrefix x = fromMaybe x (T.stripPrefix "language-" x)
+  let modifyClasses f ("class",v) =
+        ("class", T.unwords . map f . T.words $ v)
+      modifyClasses _ (k,v) = (k,v)
+  -- pre's attributes take precedence (toAttr keeps the first of
+  -- duplicate attributes):
+  let attr = toAttr $ map (modifyClasses stripLanguagePrefix) $ attr' <> codeAttr
   contents <- manyTill pAny (pCloses "pre" <|> eof)
   let rawText = T.concat $ map tagToText contents
   -- drop trailing newline if any
@@ -712,11 +797,14 @@ inline = pTagText <|> do
         "input"
           | lookup "type" attr == Just "checkbox"
           -> asks inListItem >>= guard >> pCheckbox
-        "style" -> mempty <$ pHtmlBlock "style" -- see #10643
+        "style"
+          | extensionEnabled Ext_raw_html exts
+          -> B.rawInline "html" <$> pHtmlBlock "style"
+          | otherwise -> pHtmlBlock "style" >>= ignore
         "script"
           | Just x <- lookup "type" attr
           , "math/tex" `T.isPrefixOf` x -> pScriptMath
-        _ | name `elem` htmlSpanLikeElements -> pSpanLike
+        _ | name `Set.member` htmlSpanLikeElements -> pSpanLike name
         _ -> pRawHtmlInline
     TagText _ -> pTagText
     _ -> pRawHtmlInline
@@ -730,7 +818,7 @@ pSelfClosing f g = do
   return open
 
 pQ :: PandocMonad m => TagParser m Inlines
-pQ = do
+pQ = try $ do
   TagOpen _ attrs <- pSatisfy $ tagOpenLit "q" (const True)
   case lookup "cite" attrs of
     Just url -> do
@@ -762,18 +850,12 @@ pSuperscript = pInlinesInTags "sup" B.superscript
 pSubscript :: PandocMonad m => TagParser m Inlines
 pSubscript = pInlinesInTags "sub" B.subscript
 
-pSpanLike :: PandocMonad m => TagParser m Inlines
-pSpanLike =
-  Set.foldr
-    (\tagName acc -> acc <|> parseTag tagName)
-    mzero
-    htmlSpanLikeElements
-  where
-    parseTag tagName = do
-      TagOpen _ attrs <- pSatisfy $ tagOpenLit tagName (const True)
-      let (ids, cs, kvs) = toAttr attrs
-      content <- mconcat <$> manyTill inline (pCloses tagName <|> eof)
-      return $ B.spanWith (ids, tagName : cs, kvs) content
+pSpanLike :: PandocMonad m => Text -> TagParser m Inlines
+pSpanLike tagName = try $ do
+  TagOpen _ attrs <- pSatisfy $ tagOpenLit tagName (const True)
+  let (ids, cs, kvs) = toAttr attrs
+  content <- mconcat <$> manyTill inline (pCloses tagName <|> eof)
+  return $ B.spanWith (ids, tagName : cs, kvs) content
 
 pSmall :: PandocMonad m => TagParser m Inlines
 pSmall = pInlinesInTags "small" (B.spanWith ("",["small"],[]))
@@ -965,23 +1047,43 @@ pTagText = try $ do
   pos <- getPosition
   (TagText str) <- pSatisfy isTagText
   st <- getState
-  qu <- ask
-  parsed <- lift $ lift $
-            flip runReaderT qu $ runParserT (many pTagContents) st "text"
-               (Sources [(pos, str)])
-  case parsed of
-       Left _        -> throwError $ PandocParseError $
-                        "Could not parse `" <> str <> "'"
-       Right result  -> return $ mconcat result
+  exts <- getOption readerExtensions
+  let smart = extensionEnabled Ext_smart exts
+  let mathDollars = extensionEnabled Ext_tex_math_dollars exts
+  let backslashSpecial = extensionEnabled Ext_raw_tex exts ||
+                         extensionEnabled Ext_tex_math_single_backslash exts ||
+                         extensionEnabled Ext_tex_math_double_backslash exts
+  -- Chars that could make pTagContents yield something different from
+  -- a plain B.text decomposition into Str, Space, and SoftBreak:
+  let needsParsing c =
+        isBad c ||                    -- gets remapped (see pBad)
+        (c == '$' && mathDollars) ||  -- may start tex math
+        (c == '\\' && backslashSpecial) ||  -- raw tex or tex math
+        (smart && (c == '\'' || c == '"' || c == '.' || c == '-'))
+  if not (inPre st) && not (T.any needsParsing str)
+     -- fast path: the result is a plain decomposition of the text into
+     -- Str, Space, and SoftBreak, which is exactly what B.text gives us
+     -- (adjacent Strs produced by pTagContents are merged by the
+     -- Inlines Semigroup instance, so the results coincide):
+     then return $ B.text str
+     else do
+       qu <- ask
+       parsed <- lift $ lift $
+                 flip runReaderT qu $ runParserT (many pTagContents) st "text"
+                    (Sources [(pos, str)])
+       case parsed of
+            Left _        -> throwError $ PandocParseError $
+                             "Could not parse `" <> str <> "'"
+            Right result  -> return $ mconcat result
 
 type InlinesParser m = HTMLParser m Sources
 
 pTagContents :: PandocMonad m => InlinesParser m Inlines
 pTagContents =
-      B.displayMath <$> mathDisplay
+      pStr    -- can't consume the special chars that start the other
+  <|> pSpace  -- parsers, so it is safe to try these two first
+  <|> B.displayMath <$> mathDisplay
   <|> B.math        <$> mathInline
-  <|> pStr
-  <|> pSpace
   <|> smartPunctuation pTagContents
   <|> pRawTeX
   <|> pSymbol
@@ -1063,10 +1165,20 @@ pBad = do
   return $ B.str $ T.singleton c'
 
 pSpace :: PandocMonad m => InlinesParser m Inlines
-pSpace = many1 (satisfy isSpace) >>= \xs ->
-            if '\n' `elem` xs
-               then return B.softbreak
-               else return B.space
+pSpace = do
+  inpre <- inPre <$> getState
+  xs <- many1 (satisfy isSpace)
+  if inpre
+     then return $ makePreInlines xs
+     else if '\n' `elem` xs
+             then return B.softbreak
+             else return B.space
+ where
+  makePreInlines cs =
+    let chunks = splitWhen (=='\n') cs
+        tostr = B.str . T.pack . map (\c -> if c == ' ' then '\160' else c)
+    in  mconcat $ filter (/= B.str "")
+                $ L.intersperse B.linebreak (map tostr chunks)
 
 getTagName :: Tag Text -> Maybe Text
 getTagName (TagOpen t _) = Just t
@@ -1105,24 +1217,71 @@ isCommentTag = tagComment (const True)
 
 --- parsers for use in markdown, textile readers
 
+-- | The remaining input as lazy Text, without copying it into one
+-- strict Text (which costs as much as the rest of the input when it
+-- spans several chunks, e.g. several input files).
+sourcesToLazyText :: Sources -> TL.Text
+sourcesToLazyText = TL.fromChunks . map snd . unSources
+
+-- | Tags (with positions) of the remaining input, with or without
+-- warnings.
+sourcesToTags :: Bool -> Sources -> [Tag Text]
+sourcesToTags warn (Sources [(_, t)]) =
+  canonicalizeTags $ parseTagsOptions
+    parseOptions{ optTagWarning = warn, optTagPosition = True } t
+sourcesToTags warn sources =
+  map (fmap TL.toStrict) $ canonicalizeTags $ parseTagsOptions
+    parseOptions{ optTagWarning = warn, optTagPosition = True }
+    (sourcesToLazyText sources)
+
 -- | Matches a stretch of HTML in balanced tags.
 htmlInBalanced :: Monad m
                => (Tag Text -> Bool)
                -> ParsecT Sources st m Text
-htmlInBalanced f = try $ do
+htmlInBalanced f =
+  htmlInBalancedWith Nothing matchTags f >>= either (const mzero) return
+  where matchTags tn ts = case htmlInBalanced' tn ts of
+                            [] -> Left []
+                            xs -> Right xs
+
+-- | Matches an HTML element ending with an explicit closing tag.
+-- Unlike 'htmlInBalanced', this uses HTML's rules for implicitly
+-- closed elements (e.g. a @p@ is closed by another @p@ or a @div@)
+-- to determine the element's extent.  It fails if the element is
+-- implicitly closed.  If the element is not closed at all, it
+-- returns 'Left' without consuming input, with the elements known
+-- never to be closed; passing these back in avoids scanning to the
+-- end of the input again for each of them.
+htmlElementInBalanced :: Monad m
+                      => Maybe UnclosedHtml
+                      -> (Tag Text -> Bool)
+                      -> ParsecT Sources st m (Either UnclosedHtml Text)
+htmlElementInBalanced known = htmlInBalancedWith known htmlElementTags
+
+htmlInBalancedWith :: Monad m
+                   => Maybe UnclosedHtml
+                   -> (Text -> [Tag Text] -> Either [(Int, Int)] [Tag Text])
+                   -> (Tag Text -> Bool)
+                   -> ParsecT Sources st m (Either UnclosedHtml Text)
+htmlInBalancedWith known matchTags f = try $ do
   lookAhead (char '<')
   sources <- getInput
-  let ts = canonicalizeTags
-        $ parseTagsOptions parseOptions{ optTagWarning = True,
-                                         optTagPosition = True }
-        $ sourcesToText sources
+  let ts = sourcesToTags True sources
+  let inp = sourcesToText sources
   case ts of
     (TagPosition sr sc : t@(TagOpen tn _) : rest) -> do
        guard $ f t
+       -- void elements have no closing tag; without this check we'd
+       -- scan to the end of the input looking for one (quadratic).
+       guard $ not $ tn `Set.member` voidTags
        guard $ not $ hasTagWarning (t : take 1 rest)
-       case htmlInBalanced' tn (t:rest) of
-            []  -> mzero
-            xs  -> case reverse xs of
+       case known of
+         Just u | isKnownUnclosed u sources -> return (Left u)
+         _ -> case matchTags tn (t:rest) of
+           Left [] -> mzero
+           Left open -> return $ Left $
+             UnclosedHtml inp (offsetsAt inp ((sr, sc) : open))
+           Right xs -> case reverse xs of
                         (TagClose _ : TagPosition er ec : _) -> do
                           let ls = er - sr
                           let cs = ec - sc
@@ -1132,9 +1291,31 @@ htmlInBalanced f = try $ do
                             x <- many (satisfy (/='>'))
                             char '>'
                             return (x <> ">")
-                          return $ lscontents <> T.pack cscontents <> T.pack closetag
+                          return $ Right $
+                            lscontents <> T.pack cscontents <> T.pack closetag
                         _ -> mzero
     _ -> mzero
+
+isKnownUnclosed :: UnclosedHtml -> Sources -> Bool
+isKnownUnclosed (UnclosedHtml t offsets) sources@(Sources xs) =
+  off `IntSet.member` offsets &&
+    TL.fromStrict (TU.dropWord8 off t) == sourcesToLazyText sources
+  where off = TU.lengthWord8 t - sum (map (TU.lengthWord8 . snd) xs)
+
+-- | The byte offsets in the text of the given tagsoup positions.
+offsetsAt :: Text -> [(Int, Int)] -> IntSet.IntSet
+offsetsAt txt = IntSet.fromList . go 1 1 txt . L.sort
+  where
+    go _ _ _ [] = []
+    go r c s ps@(p:ps')
+      | (r, c) >= p = (if (r, c) == p then (offset s :) else id)
+                        (go r c s ps')
+      | otherwise = case T.uncons s of
+          Nothing -> []
+          Just ('\n', s') -> go (r + 1) 1 s' ps
+          Just ('\t', s') -> go r (c + 8 - (c - 1) `mod` 8) s' ps
+          Just (_, s') -> go r (c + 1) s' ps
+    offset s = TU.lengthWord8 txt - TU.lengthWord8 s
 
 htmlInBalanced' :: Text
                 -> [Tag Text]
@@ -1150,6 +1331,38 @@ htmlInBalanced' tagname ts = fromMaybe [] $ go 0 ts
         go n (t:ts') = (t :) <$> go n ts'
         go _ [] = mzero
 
+-- | Given a list of tags starting with an open tag @tagname@,
+-- returns the tags up to and including the explicit closing tag
+-- for this element.  A stack of open elements is maintained, so
+-- that elements implicitly closed by a start tag (according to
+-- 'closes') are popped, and an end tag closes any open elements
+-- above the matching one.  If the element itself is implicitly
+-- closed, we stop scanning and return @Left []@.  If the input ends
+-- first, we return the positions of the elements still open.
+htmlElementTags :: Text
+                -> [Tag Text]
+                -> Either [(Int, Int)] [Tag Text]
+htmlElementTags tagname ts =
+  case ts of
+    (t@TagOpen{} : rest) -> (t :) <$> go (0, 0) [(tagname, Nothing)] rest
+    _ -> Left []
+  where go :: (Int, Int) -> [(Text, Maybe (Int, Int))] -> [Tag Text]
+           -> Either [(Int, Int)] [Tag Text]
+        go _ stack (t@(TagPosition r c):rest) = (t :) <$> go (r, c) stack rest
+        go pos stack (t@(TagOpen tn' _):rest) =
+          case dropWhile ((tn' `closes`) . fst) stack of
+            [] -> Left [] -- element implicitly closed
+            stack'
+              | tn' `Set.member` voidTags -> (t :) <$> go pos stack' rest
+              | otherwise -> (t :) <$> go pos ((tn', Just pos) : stack') rest
+        go pos stack (t@(TagClose tn'):rest) =
+          case break ((== tn') . fst) stack of
+            (_, [_]) -> Right [t] -- closes the element
+            (_, _:stack') -> (t :) <$> go pos stack' rest
+            (_, []) -> (t :) <$> go pos stack rest -- unmatched; ignore
+        go pos stack (t:rest) = (t :) <$> go pos stack rest
+        go _ stack [] = Left [p | (_, Just p) <- stack]
+
 hasTagWarning :: [Tag Text] -> Bool
 hasTagWarning (TagWarning _:_) = True
 hasTagWarning _                = False
@@ -1162,16 +1375,20 @@ htmlTag f = try $ do
   lookAhead (char '<')
   startpos <- getPosition
   sources <- getInput
-  let inp = sourcesToText sources
-  let ts = canonicalizeTags $ parseTagsOptions
-                               parseOptions{ optTagWarning = False
-                                           , optTagPosition = True }
-                               (inp <> " ")
-                               -- add space to ensure that
-                               -- we get a TagPosition after the tag
+  let inp = sourcesToLazyText sources
+  let ts = sourcesToTags False sources
+  -- if the tag is the last token, there is no TagPosition after it;
+  -- in that case its end is the end of the input (positions are 1-based).
+  -- (Note: only computed when needed, to avoid a scan of the input.)
+  let endOfInput = (fromIntegral (TL.count "\n" inp) + 1,
+                    fromIntegral (TL.length (TL.takeWhileEnd (/= '\n') inp)) + 1)
   (next, ln, col) <- case ts of
-                      (TagPosition{} : next : TagPosition ln col : _)
-                        | f next -> return (next, ln, col)
+                      (TagPosition{} : next : rest)
+                        | f next ->
+                           case dropWhile (not . isTagPosition) rest of
+                             TagPosition ln col : _ -> return (next, ln, col)
+                             _ -> let (ln, col) = endOfInput
+                                  in return (next, ln, col)
                       _ -> mzero
 
   -- <www.boe.es/buscar/act.php?id=BOE-A-1996-8930#a66>
@@ -1209,7 +1426,7 @@ htmlTag f = try $ do
        return (next, T.pack $ "<" ++ rendered ++ ">")
   case next of
        TagComment s
-         | "<!--" `T.isPrefixOf` inp -> do
+         | "<!--" `TL.isPrefixOf` inp -> do
           string "<!--"
           count (T.length s) anyChar
           string "-->"

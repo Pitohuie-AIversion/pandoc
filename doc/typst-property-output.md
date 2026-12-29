@@ -15,13 +15,13 @@ Typst properties
 [Typst](https://typst.app/) allows specification of visual and layout properties as parameters to elements
 
 ```typst
-#block(fill=orange)[Hello]
+#block(fill: orange)[Hello]
 ```
 
 and set-rules
 
 ```typst
-#set text(fill=blue); Hello
+#set text(fill: blue); Hello
 ```
 
 The parameter values are [Typst code](https://typst.app/docs/reference/syntax/#modes) that can use any features of the Typst language.
@@ -64,6 +64,13 @@ it produces Typst output
 ```
 
 The Typst Writer does not check the validity of `prop` or the value. Since Typst is a statically typed language, improper property names or values usually result in compilation failure.
+
+Typst labels
+------------
+
+The attribute `typst-label` will produce a typst label (overriding
+the identifier attribute if present). This provides a way to use
+labels for styling. (Labels need not be unique in typst.)
 
 Supported elements
 ------------------

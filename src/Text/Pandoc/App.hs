@@ -50,6 +50,7 @@ import System.Exit (exitSuccess)
 import System.FilePath ( takeBaseName, takeExtension, takeDirectory)
 import System.IO (nativeNewline, stdout)
 import qualified System.IO as IO (Newline (..))
+import Data.Version (showVersion)
 import Text.Pandoc
 import Text.Pandoc.Builder (setMeta)
 import Text.Pandoc.MediaBag (mediaItems)
@@ -126,7 +127,10 @@ convertWithOpts scriptingEngine opts = do
           | null (takeExtension outputFile)
           , outputFile /= "-" -> do
              -- create directory and unzip
-             createDirectory outputFile -- will fail if directory exists
+             exists <- doesDirectoryExist outputFile
+             when exists $ E.throwIO $ PandocAppError $
+               "Output directory '" <> T.pack outputFile <> "' already exists."
+             createDirectory outputFile
              let zipopts = [OptRecursive, OptDestination outputFile] ++
                            [OptVerbose | optVerbosity opts == INFO]
              case toArchiveOrFail bs of
@@ -227,6 +231,11 @@ convertWithOpts' scriptingEngine istty datadir opts = do
     report $ Deprecated "markdown_github" "Use gfm instead."
 
   abbrevs <- readAbbreviations (optAbbreviations opts)
+  -- Headings need identifiers to be linkable from a table of contents,
+  -- so force auto_identifiers on when a TOC is requested (see #11041).
+  let readerExts' = if writerTableOfContents writerOptions
+                       then enableExtension Ext_auto_identifiers readerExts
+                       else readerExts
   let readerOpts = def{
           readerStandalone = standalone
         , readerColumns = optColumns opts
@@ -235,8 +244,9 @@ convertWithOpts' scriptingEngine istty datadir opts = do
         , readerDefaultImageExtension = optDefaultImageExtension opts
         , readerTrackChanges = optTrackChanges opts
         , readerAbbreviations = abbrevs
-        , readerExtensions = readerExts
+        , readerExtensions = readerExts'
         , readerStripComments = optStripComments opts
+        , readerTypstInputs = optTypstInputs opts
         }
 
   metadataFromFile <- getMetadataFromFiles readerNameBase readerOpts
@@ -357,6 +367,7 @@ configureCommonState datadir opts = do
   setOutputFile (optOutputFile opts)
   setNoCheckCertificate (optNoCheckCertificate opts)
 
+  setRequestHeader "User-Agent" ("pandoc/" <> T.pack (showVersion pandocVersion))
   mapM_ (uncurry setRequestHeader) (optRequestHeaders opts)
 
   case lookupMetaString "lang" (optMetadata opts) of

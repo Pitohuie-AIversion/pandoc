@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 module Text.Pandoc.Citeproc.MetaValue
   ( referenceToMetaValue
   , metaValueToReference
@@ -9,11 +10,12 @@ where
 import Citeproc.Types
 import Text.Pandoc.Definition
 import Text.Pandoc.Builder as B
-import Text.Pandoc.Shared (stringify, blocksToInlines')
+import Text.Pandoc.Shared (stringify, stringifyInlines, blocksToInlines')
 import Data.Maybe
 import Safe
 import qualified Data.Set as Set
 import qualified Data.Map as M
+import qualified Text.Pandoc.MetaFields as MF
 import qualified Data.Text as T
 import Data.Text (Text)
 import Text.Printf (printf)
@@ -21,7 +23,7 @@ import Control.Applicative ((<|>))
 
 metaValueToText :: MetaValue -> Maybe Text
 metaValueToText (MetaString t) = Just t
-metaValueToText (MetaInlines ils) = Just $ stringify ils
+metaValueToText (MetaInlines ils) = Just $ stringifyInlines ils
 metaValueToText (MetaBlocks bls) = Just $ stringify bls
 metaValueToText (MetaList xs) = T.unwords <$> mapM metaValueToText xs
 metaValueToText _ = Nothing
@@ -31,14 +33,15 @@ metaValueToBool (MetaBool b) = Just b
 metaValueToBool (MetaString "true") = Just True
 metaValueToBool (MetaString "false") = Just False
 metaValueToBool (MetaInlines ils) =
-  metaValueToBool (MetaString (stringify ils))
+  metaValueToBool (MetaString (stringifyInlines ils))
 metaValueToBool _ = Nothing
 
 referenceToMetaValue :: Reference Inlines -> MetaValue
 referenceToMetaValue ref =
   let ItemId id' = referenceId ref
       type' = referenceType ref
-   in MetaMap $ M.insert "id" (MetaString id')
+   in MetaMap $ MF.fromList $ M.toList
+              $ M.insert "id" (MetaString id')
               $ M.insert "type" (MetaString type')
               $ M.map valToMetaValue
               $ M.mapKeys fromVariable
@@ -55,7 +58,7 @@ valToMetaValue _ = MetaString mempty
 
 nameToMetaValue :: Name -> MetaValue
 nameToMetaValue name =
-  MetaMap $
+  MetaMap $ MF.fromList $ M.toList $
     (maybe id (M.insert "family" . MetaString) (nameFamily name)) .
     (maybe id (M.insert "given" . MetaString) (nameGiven name)) .
     (maybe id (M.insert "dropping-particle" . MetaString)
@@ -86,21 +89,22 @@ dateToMetaValue date =
         (y:_) | y > 9999 || y < -10000 -> ('y':)
         _ -> id) $
     case dps of
-      (y:m:d:_)
-       | y < -1     -> printf "%05d-%02d-%02d" (y+1) m d
-       | otherwise  -> printf "%04d-%02d-%02d" y m d
-      (y:m:[])
-       | y < -1     -> printf "%05d-%02d" (y+1) m
-       | otherwise  -> printf "%04d-%02d" y m
-      (y:[])
-       | y == 0     -> printf "" -- used for open range
-       | y < -1     -> printf "%05d" (y+1)
-       | otherwise  -> printf "%04d" y
-      _             -> mempty
+      (y:m:d:_) -> formatYear y ++ printf "-%02d-%02d" m d
+      (y:m:[])  -> formatYear y ++ printf "-%02d" m
+      (0:[])    -> "" -- used for open range
+      (y:[])    -> formatYear y
+      _         -> mempty
+
+  -- CSL skips year zero, whereas EDTF uses it for 1 BC.
+  formatYear :: Int -> String
+  formatYear y
+    | y < -1    = printf "%05d" (y+1)
+    | y == -1   = "0000"
+    | otherwise = printf "%04d" y
 
 metaValueToReference :: MetaValue
                      -> Maybe (Reference Inlines)
-metaValueToReference (MetaMap m) = do
+metaValueToReference (MetaMap (M.fromList . MF.toList -> m)) = do
   let m' = M.mapKeys normalizeKey m
   id' <- M.lookup "id" m' >>= metaValueToText
   type' <- (M.lookup "type" m' >>= metaValueToText) <|> pure ""
@@ -131,7 +135,7 @@ metaValueToVal k v
       MetaMap  _   -> TextVal mempty
 
 metaValueToDate :: MetaValue -> Date
-metaValueToDate (MetaMap m) = fromMaybe
+metaValueToDate (MetaMap (M.fromList . MF.toList -> m)) = fromMaybe
   (Date
    { dateParts = dateparts
    , dateCirca = circa
@@ -144,7 +148,7 @@ metaValueToDate (MetaMap m) = fromMaybe
                   mapMaybe metaValueToDateParts xs
                 Just _ -> []
                 Nothing ->
-                  maybeToList $ metaValueToDateParts (MetaMap m)
+                  maybeToList $ metaValueToDateParts (MetaMap (MF.fromList (M.toList m)))
   circa = fromMaybe False $
             M.lookup "circa" m >>= metaValueToBool
   season = M.lookup "season" m >>= metaValueToInt
@@ -165,7 +169,7 @@ metaValueToInt x = metaValueToText x >>= readMay . T.unpack
 metaValueToDateParts :: MetaValue -> Maybe DateParts
 metaValueToDateParts (MetaList xs) =
   Just $ DateParts $ map (fromMaybe 0 . metaValueToInt) xs
-metaValueToDateParts (MetaMap m) =
+metaValueToDateParts (MetaMap (M.fromList . MF.toList -> m)) =
   case (M.lookup "year" m >>= metaValueToInt,
         ((M.lookup "month" m >>= metaValueToInt)
           <|>
@@ -188,7 +192,7 @@ metaValueToNames (MetaList xs) = mapMaybe metaValueToName xs
 metaValueToNames x = maybeToList $ metaValueToName x
 
 metaValueToName :: MetaValue -> Maybe Name
-metaValueToName (MetaMap m) = extractParticles <$>
+metaValueToName (MetaMap (M.fromList . MF.toList -> m)) =
   Just Name
     { nameFamily = family
     , nameGiven = given
@@ -212,7 +216,7 @@ metaValueToName (MetaMap m) = extractParticles <$>
   staticordering = fromMaybe False $
     M.lookup "static-ordering" m >>= metaValueToBool
   literal = M.lookup "literal" m >>= metaValueToText
-metaValueToName x = extractParticles <$>
+metaValueToName x =
   case metaValueToText x of
     Nothing -> Nothing
     Just lit -> Just Name

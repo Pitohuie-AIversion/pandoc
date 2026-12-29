@@ -4,35 +4,67 @@ on: workflow_dispatch
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows:
 
     runs-on: windows-2022
+    timeout-minutes: 120
     strategy:
       fail-fast: true
       matrix:
         versions:
           - osarch: "windows-x86_64"
             arch: "x64"
-            cabal_opts: '-fembed_data_files -fserver -flua'
+            # --enable-tests makes the solver choose the same dependencies
+            # as the cache keys.  It doesn't build the test suites, since
+            # pandoc-cli is the only target.
+            # -optl-s strips the executable.
+            cabal_opts: '--enable-tests -fembed_data_files -fserver -flua --ghc-options=-optl-s'
 
     steps:
-    - uses: actions/checkout@v5
+    - uses: actions/checkout@v7
     - name: Install ghc
       run: |
-        ghcup install ghc --set 9.8
-        ghcup install cabal --set 3.12
+        ghcup install ghc --set 9.12
+        ghcup install cabal --set 3.18.2.0
+
+    # Split the dependencies too, so the linker can drop their unused code.
+    # On Windows this needs GHC >= 9.12.4.
+    - name: Split sections
+      shell: bash
+      run: |
+        printf 'package *\n  ghc-options: -split-sections\n' > cabal.project.local
+
+    # declare/restore cached things
+
+    - name: Update cabal and compute cache keys
+      id:   cabal-keys
+      uses: ./.github/actions/cabal-cache-key
+
+    # CI builds its dependencies without -split-sections, so this job saves
+    # its own store.
+    - name: Restore cabal store
+      id:   cabal-global
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.cabal-keys.outputs.store-dir }}
+        key: ${{ steps.cabal-keys.outputs.store-key }}
+        restore-keys: |
+          ${{ steps.cabal-keys.outputs.store-restore-key }}
 
     - name: Install dependencies
       run: |
-          cabal update
           cabal build ${{ matrix.versions.cabal_opts }} --dependencies-only pandoc-cli
 
     - name: Create windows package
       shell: cmd
       run: |
           for /f %%a in ('powershell -Command "Get-Date -format yyyy-MM-dd"') do set THEDATE=%%a
+          cabal freeze ${{ matrix.versions.cabal_opts }}
+          type cabal.project.freeze
           cabal build ${{ matrix.versions.cabal_opts }} pandoc-cli
           for /f "delims=" %%a in ('cabal list-bin ${{ matrix.versions.cabal_opts }} pandoc-cli') do set BINPATH=%%a
           echo BINPATH is %BINPATH%
@@ -63,24 +95,37 @@ jobs:
           %WIXBIN%\candle -arch ${{ matrix.versions.arch }} -dVERSION=%VERSION% -dBINPATH=%RELEASE% *.wxs -out wixobj\
           if %errorlevel% neq 0 exit /b %errorlevel%
           echo Running light...
-          %WIXBIN%\light -sw1076 -ext WixUIExtension -ext WixUtilExtension -cultures:en-us -loc Pandoc-en-us.wxl -out %WORKDIR%\pandoc-%VERSION%-${{ matrix.versions.osarch }}-UNSIGNED.msi wixobj\*.wixobj
+          %WIXBIN%\light -sw1076 -ext WixUIExtension -ext WixUtilExtension -cultures:en-us -loc Pandoc-en-us.wxl -out %WORKDIR%\pandoc-%VERSION%-${{ matrix.versions.osarch }}.msi wixobj\*.wixobj
           7z a "pandoc-%VERSION%-${{ matrix.versions.osarch }}.zip" pandoc-%VERSION%
           cd ..
           mkdir windows-release-candidate
-          copy windows\pandoc-%VERSION%-${{ matrix.versions.osarch }}-UNSIGNED.msi windows-release-candidate
+          copy windows\pandoc-%VERSION%-${{ matrix.versions.osarch }}.msi windows-release-candidate
           copy windows\pandoc-%VERSION%-${{ matrix.versions.osarch }}.zip windows-release-candidate
-          copy windows\Makefile windows-release-candidate
-    - uses: actions/upload-artifact@v4
+    - name: Upload unsigned artifact
+      uses: actions/upload-artifact@v7
       with:
-        name: windows-release-candidate
+        name: windows-release-candidate-unsigned
         path: windows-release-candidate
+
+    - name: Save cabal store
+      if: steps.cabal-global.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ steps.cabal-keys.outputs.store-dir }}
+        key: ${{ steps.cabal-global.outputs.cache-primary-key }}
+
+  windows-sign:
+    needs: windows
+    uses: ./.github/workflows/sign-windows.yml
+    secrets: inherit
 
   macos:
 
-    runs-on: macos-13
+    runs-on: macos-15-intel
 
     steps:
-    - uses: actions/checkout@v5
+    - uses: actions/checkout@v7
 
     - name: Install ghcup
       run: |
@@ -88,31 +133,40 @@ jobs:
 
     - name: Install ghc and cabal
       run: |
-        ghcup install ghc --set 9.8
-        ghcup install cabal --set 3.12
+        ghcup install ghc --set 9.10
+        ghcup install cabal --set 3.18.2.0
         echo "$HOME/.ghcup/bin" >> "${GITHUB_PATH}"
+
+    - name: Update cabal and compute cache keys
+      id:   cabal-keys
+      uses: ./.github/actions/cabal-cache-key
+
+    # CI doesn't run on macOS, so this job saves its own store.
+    - name: Restore cabal store
+      id:   cabal-global
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.cabal-keys.outputs.store-dir }}
+        key: ${{ steps.cabal-keys.outputs.store-key }}
+        restore-keys: |
+          ${{ steps.cabal-keys.outputs.store-restore-key }}
 
     - name: Create release
       run: |
         sh macos/make_macos_release.sh
+        zip -r macos-x86_64.zip macos-x86_64
 
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
-        name: macos-x86_64
-        path: macos-x86_64
+        name: macos-x86_64.zip
+        path: macos-x86_64.zip
 
-# linux:
+    - name: Save cabal store
+      if: steps.cabal-global.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ steps.cabal-keys.outputs.store-dir }}
+        key: ${{ steps.cabal-global.outputs.cache-primary-key }}
 
-#   runs-on: ubuntu-latest
-#   steps:
-#   - uses: actions/checkout@v5
-#   - name: Create linux package
-#     run: |
-#         make debpkg
-#         mkdir linux-release-candidate
-#         cp linux/artifacts/*.deb linux-release-candidate/
-#         cp linux/artifacts/*.tar.gz linux-release-candidate/
-#   - uses: actions/upload-artifact@v4
-#     with:
-#       name: linux-release-candidate
-#       path: linux-release-candidate

@@ -14,14 +14,16 @@ module Text.Pandoc.Writers.Markdown.Inline (
   inlineListToMarkdown,
   linkAttributes,
   attrsToMarkdown,
-  attrsToMarkua
+  attrsToMarkua,
+  linkDestination
   ) where
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Control.Monad (when, liftM2)
 import Control.Monad.Reader
     ( asks, MonadReader(local) )
 import Control.Monad.State.Strict
     ( MonadState(get), gets, modify )
-import Data.Char (isAlphaNum, isDigit)
+import Data.Char (isAlphaNum, isDigit, isSpace)
 import Data.List (find, intersperse)
 import Data.List.NonEmpty (nonEmpty)
 import qualified Data.Map as M
@@ -74,6 +76,9 @@ escapeText opts = T.pack . go' . T.unpack
     | isEnabled Ext_smart opts = '\\':'-':go('-':cs)
   go ('.':'.':'.':cs)
     | isEnabled Ext_smart opts = '\\':'.':'.':'.':go cs
+  go (':':':':':':cs)
+    | isEnabled Ext_fenced_divs opts -- see #11571
+    = '\\':':':':':':': (takeWhile (==':') cs ++ go cs)
   go (c:'_':d:cs)
     | isAlphaNum c
     , isAlphaNum d =
@@ -83,12 +88,13 @@ escapeText opts = T.pack . go' . T.unpack
   go ('\\':c:cs)
     | isEnabled Ext_raw_tex opts = '\\':'\\':go (c:cs)
     | isAlphaNum c = '\\' : go (c:cs)
-    | otherwise = '\\':'\\': go cs
+    | otherwise = '\\':'\\': go (c:cs)
   go ('!':'[':cs) = '\\':'!':'[': go cs
   go ('=':'=':cs)
     | isEnabled Ext_mark opts = '\\':'=':go ('=':cs)
-  go ('~':'~':cs)
-    | isEnabled Ext_strikeout opts = '\\':'~':go ('~':cs)
+  go ('&':cs)
+    | Right _ <- parse characterReference "" ('&':cs)
+    = '\\':'&': go cs
   go (c:cs) =
     case c of
        '[' -> '\\':c:go cs
@@ -96,13 +102,14 @@ escapeText opts = T.pack . go' . T.unpack
        '`' -> '\\':c:go cs
        '*' -> '\\':c:go cs
        '_' -> '\\':c:go cs
+       '~' | isEnabled Ext_strikeout opts ||
+             isEnabled Ext_subscript opts -> '\\':c:go cs
        '>' | isEnabled Ext_all_symbols_escapable opts -> '\\':'>':go cs
            | otherwise -> "&gt;" ++ go cs
        '<' | isEnabled Ext_all_symbols_escapable opts -> '\\':'<':go cs
            | otherwise -> "&lt;" ++ go cs
        '|' | isEnabled Ext_pipe_tables opts -> '\\':'|':go cs
        '^' | isEnabled Ext_superscript opts -> '\\':'^':go cs
-       '~' | isEnabled Ext_subscript opts -> '\\':'~':go cs
        '$' | isEnabled Ext_tex_math_dollars opts -> '\\':'$':go cs
        '\'' | isEnabled Ext_smart opts -> '\\':'\'':go cs
        '"' | isEnabled Ext_smart opts -> '\\':'"':go cs
@@ -259,6 +266,7 @@ getReference attr label target = do
 
 
 -- | Convert list of Pandoc inline elements to markdown.
+{-# SPECIALIZE inlineListToMarkdown :: WriterOptions -> [Inline] -> MD PandocIO (Doc Text) #-}
 inlineListToMarkdown :: PandocMonad m => WriterOptions -> [Inline] -> MD m (Doc Text)
 inlineListToMarkdown opts ils = do
     inlist <- asks envInList
@@ -317,20 +325,35 @@ avoidBadWraps :: Bool -> Doc Text -> Doc Text
 avoidBadWraps inListItem = go . toList
  where
   go [] = mempty
-  go (BreakingSpace : Text len t : BreakingSpace : xs)
+  go (BreakingSpace : Text len t : xs)
+      | case xs of
+          BreakingSpace:_ -> True
+          [] -> True
+          _ -> False
     = case T.uncons t of
         Just (c,t')
           | c == '>'
              || ((c == '-' || c == '*' || c == '+') && T.null t')
              || (inListItem && isOrderedListMarker t)
              || (t == "1." || t == "1)")
-            -> Text (len + 1) (" " <> t) <> go (BreakingSpace : xs)
-        _   -> BreakingSpace <> Text len t <> go (BreakingSpace : xs)
+            -> Text (len + 1) (" " <> t) <> go xs
+        _   -> BreakingSpace <> Text len t <> go xs
   go (x:xs) = x <> go xs
 
   toList (Concat (Concat a b) c) = toList (Concat a (Concat b c))
   toList (Concat a b) = a : toList b
   toList x = [x]
+
+-- | Render a link destination, enclosing it in angle brackets if
+-- it contains whitespace, which is not allowed in a bare destination.
+linkDestination :: Text -> Text
+linkDestination src
+  | T.any isSpace src = "<" <> T.concatMap escapeChar src <> ">"
+  | otherwise = src
+  where
+    escapeChar c
+      | c `elem` ['<', '>', '\\'] = T.pack ['\\', c]
+      | otherwise = T.singleton c
 
 -- | Convert Pandoc inline element to markdown.
 inlineToMarkdown :: PandocMonad m => WriterOptions -> Inline -> MD m (Doc Text)
@@ -500,24 +523,41 @@ inlineToMarkdown opts (Str str) = do
                         else escapeText opts) $ str
   return $ literal str'
 inlineToMarkdown opts (Math InlineMath str) = do
+  -- This is to handle `$x%\n$`:
+  let endsWithComment t =
+        go (T.unpack $ T.reverse t)
+       where
+         go [] = False
+         go ('\n':_) = False
+         go ('%':'\\':cs) =
+           let (as,bs) = span (=='\\') cs
+           in  if length as `mod` 2 == 0
+                  then go bs -- this is an escaped %
+                  else True -- this is an unescaped % after an escaped \
+         go ('%':_) = True
+         go (_:cs) = go cs
+  let addFinalNewlineIfEndsInComment t =
+        if endsWithComment t
+           then t <> "\n"
+           else t
+  let str' = addFinalNewlineIfEndsInComment $ T.strip str
   variant <- asks envVariant
   case () of
     _ | variant == Markua -> return $ "`" <> literal str <> "`" <> "$"
-      | otherwise -> case writerHTMLMathMethod opts of
+      | otherwise -> case writerMathMethod opts of
           WebTeX url ->
-            let str' = T.strip str
-             in inlineToMarkdown opts
+             inlineToMarkdown opts
                   (Image nullAttr [Str str'] (url <> urlEncode str', str'))
           _ | isEnabled Ext_tex_math_gfm opts ->
-                return $ "$`" <> literal str <> "`$"
+                return $ "$`" <> literal str' <> "`$"
             | isEnabled Ext_tex_math_dollars opts ->
-                return $ delimited "$" "$" (literal str)
+                return $ "$" <> literal str' <> "$"
             | isEnabled Ext_tex_math_single_backslash opts ->
-                return $ "\\(" <> literal str <> "\\)"
+                return $ "\\(" <> literal str' <> "\\)"
             | isEnabled Ext_tex_math_double_backslash opts ->
-                return $ "\\\\(" <> literal str <> "\\\\)"
+                return $ "\\\\(" <> literal str' <> "\\\\)"
             | otherwise ->
-                texMathToInlines InlineMath str >>=
+                texMathToInlines InlineMath str' >>=
                   inlineListToMarkdown opts .
                     (if variant == PlainText then makeMathPlainer else id)
 
@@ -529,7 +569,7 @@ inlineToMarkdown opts (Math DisplayMath str) = do
                                                         ("format", "latex"))
         return $ blankline <> attributes <> cr <> literal "```" <> cr
             <> literal str <> cr <> literal "```" <> blankline
-      | otherwise -> case writerHTMLMathMethod opts of
+      | otherwise -> case writerMathMethod opts of
           WebTeX url ->
             let str' = T.strip str
              in (\x -> blankline <> x <> blankline) `fmap`
@@ -540,7 +580,7 @@ inlineToMarkdown opts (Math DisplayMath str) = do
                              $$ literal (T.dropAround (=='\n') str)
                              $$ literal "```") <> cr
             | isEnabled Ext_tex_math_dollars opts ->
-                return $ delimited "$$" "$$" (literal str)
+                return $ "$$" <> literal str <> "$$"
             | isEnabled Ext_tex_math_single_backslash opts ->
                 return $ "\\[" <> literal str <> "\\]"
             | isEnabled Ext_tex_math_double_backslash opts ->
@@ -580,22 +620,21 @@ inlineToMarkdown opts il@(RawInline f str) = do
 
 inlineToMarkdown opts LineBreak = do
   variant <- asks envVariant
-  if variant == PlainText || isEnabled Ext_hard_line_breaks opts
-     then return cr
-     else return $
-          if isEnabled Ext_escaped_line_breaks opts
-             then "\\" <> cr
-             else "  " <> cr
+  singleLine <- asks envSingleLine
+  let br
+        | variant == PlainText || isEnabled Ext_hard_line_breaks opts = cr
+        | variant == Commonmark || isEnabled Ext_escaped_line_breaks opts =
+            "\\" <> cr
+        | otherwise = "  " <> cr
+  if singleLine then inlineToMarkdown opts Space else return br
 inlineToMarkdown _ Space = do
   escapeSpaces <- asks envEscapeSpaces
   return $ if escapeSpaces then "\\ " else space
 inlineToMarkdown opts SoftBreak = do
-  escapeSpaces <- asks envEscapeSpaces
-  let space' = if escapeSpaces then "\\ " else space
-  return $ case writerWrapText opts of
-                WrapNone     -> space'
-                WrapAuto     -> space'
-                WrapPreserve -> cr
+  singleLine <- asks envSingleLine
+  if writerWrapText opts == WrapPreserve && not singleLine
+     then return cr
+     else inlineToMarkdown opts Space
 inlineToMarkdown opts (Cite [] lst) = inlineListToMarkdown opts lst
 inlineToMarkdown opts (Cite (c:cs) lst)
   | not (isEnabled Ext_citations opts) = inlineListToMarkdown opts lst
@@ -672,13 +711,13 @@ inlineToMarkdown opts lnk@(Link attr@(ident,classes,kvs) txt (src, tit)) = do
         where result = "[" <> linktext <> "](" <> (literal src) <> ")"
               attributes = addKeyValueToAttr attr ("title", tit)
     -- Use wikilinks where possible
-    _ | src == stringify txt && useWikilink ->
-        return $ "[[" <> literal (stringify txt) <> "]]"
+    _ | src == stringifyInlines txt && useWikilink ->
+        return $ "[[" <> literal (stringifyInlines txt) <> "]]"
       | useAuto -> return $ "<" <> literal srcSuffix <> ">"
       | useWikilink && isEnabled Ext_wikilinks_title_after_pipe opts -> return $
-        "[[" <> literal src <> "|" <> literal (stringify txt) <> "]]"
+        "[[" <> literal src <> "|" <> literal (stringifyInlines txt) <> "]]"
       | useWikilink && isEnabled Ext_wikilinks_title_before_pipe opts -> return $
-        "[[" <> literal (stringify txt) <> "|" <> literal src <> "]]"
+        "[[" <> literal (stringifyInlines txt) <> "|" <> literal src <> "]]"
       | useRefLinks ->
            let first  = "[" <> linktext <> "]"
                second = if getKey linktext == getKey reftext
@@ -694,8 +733,8 @@ inlineToMarkdown opts lnk@(Link attr@(ident,classes,kvs) txt (src, tit)) = do
             writeHtml5String opts{ writerTemplate = Nothing }
             (Pandoc nullMeta [Plain [lnk]])
       | otherwise -> return $
-         "[" <> linktext <> "](" <> literal src <> linktitle <> ")" <>
-         linkAttributes opts attr
+         "[" <> linktext <> "](" <> literal (linkDestination src) <> linktitle
+         <> ")" <> linkAttributes opts attr
 inlineToMarkdown opts img@(Image attr alternate (source, tit))
   | isEnabled Ext_raw_html opts &&
     not (isEnabled Ext_link_attributes opts || isEnabled Ext_attributes opts) &&

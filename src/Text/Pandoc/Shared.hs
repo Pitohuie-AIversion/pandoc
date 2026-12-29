@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP                   #-}
+{-# LANGUAGE BangPatterns          #-}
 {-# LANGUAGE FlexibleContexts      #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE ScopedTypeVariables   #-}
@@ -44,9 +44,13 @@ module Text.Pandoc.Shared (
                      removeFormatting,
                      deNote,
                      stringify,
+                     stringifyInlines,
                      capitalize,
                      compactify,
                      compactifyDL,
+                     compactifyTable,
+                     plainToPara,
+                     paraToPlain,
                      linesToPara,
                      figureDiv,
                      makeSections,
@@ -56,6 +60,7 @@ module Text.Pandoc.Shared (
                      inlineListToIdentifier,
                      textToIdentifier,
                      isHeaderBlock,
+                     hasLineBreaks,
                      onlySimpleTableCells,
                      isTightList,
                      taskListItemFromAscii,
@@ -90,10 +95,11 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Char (isAlpha, isLower, isSpace, isUpper, toLower, isAlphaNum,
                   generalCategory, GeneralCategory(NonSpacingMark,
                   SpacingCombiningMark, EnclosingMark, ConnectorPunctuation))
-import Data.List (find, foldl', groupBy, intercalate, intersperse, union)
-import qualified Data.Map as M
+import Data.List (find, groupBy, intercalate, intersperse, union)
+import qualified Data.List as L
+import qualified Text.Pandoc.MetaFields as MF
 import Data.Maybe (mapMaybe)
-import Data.Monoid (Any (..) )
+import Data.Monoid (Any (..), All (..) )
 import Data.Semigroup (Min (..))
 import Data.Sequence (ViewL (..), ViewR (..), viewl, viewr)
 import qualified Data.Set as Set
@@ -138,23 +144,27 @@ splitTextBy isSep t
 -- /not/ indices but text widths, which will be different for East Asian
 -- characters, emojis, etc.
 splitTextByIndices :: [Int] -> T.Text -> [T.Text]
-splitTextByIndices ns = splitTextByRelIndices (zipWith (-) ns (0:ns)) . T.unpack
+splitTextByIndices ns = splitByRelWidths (zipWith (-) ns (0:ns))
  where
-  splitTextByRelIndices [] cs = [T.pack cs]
-  splitTextByRelIndices (x:xs) cs =
-    let (first, rest) = splitAt' x cs
-     in T.pack first : splitTextByRelIndices xs rest
+  splitByRelWidths [] t = [t]
+  splitByRelWidths (w:ws) t =
+    let (first, rest) = splitAtWidth w t
+     in first : splitByRelWidths ws rest
 
--- | Returns a pair whose first element is a prefix of @t@ and that has
--- width @n@, and whose second is the remainder of the string.
+-- | Split a @Text@ at a given display width, where width is determined
+-- by 'charWidth' (East Asian characters, emojis, etc. count as 2).
 --
 -- Note: Do *not* replace this with 'T.splitAt', which is not sensitive
 -- to character widths!
-splitAt' :: Int {-^ n -} -> [Char] {-^ t -} -> ([Char],[Char])
-splitAt' _ []          = ([],[])
-splitAt' n xs | n <= 0 = ([],xs)
-splitAt' n (x:xs)      = (x:ys,zs)
-  where (ys,zs) = splitAt' (n - charWidth x) xs
+splitAtWidth :: Int -> T.Text -> (T.Text, T.Text)
+splitAtWidth n t
+  | n <= 0    = (T.empty, t)
+  | otherwise = T.splitAt (go 0 0 t) t
+  where
+    go !idx !w t'
+      | w >= n    = idx
+      | T.null t' = idx
+      | otherwise = go (idx + 1) (w + charWidth (T.head t')) (T.tail t')
 
 --
 -- Text processing
@@ -195,14 +205,20 @@ trimr = T.dropWhileEnd isWS
 
 -- | Trim leading space and trailing space unless after \.
 trimMath :: T.Text -> T.Text
-trimMath = triml . T.reverse . stripBeginSpace . T.reverse -- no Text.spanEnd
+trimMath = trimBegin . trimEnd
   where
-    stripBeginSpace t
-      | T.null pref = t
-      | Just ('\\', _) <- T.uncons suff = T.cons (T.last pref) suff
-      | otherwise = suff
-      where
-        (pref, suff) = T.span isWS t
+    trimBegin = collapseInitialNewlines . T.dropWhile isSpaceOrTab
+    collapseInitialNewlines t = case T.uncons t of
+                                  Just ('\n',_) -> "\n" <> triml t
+                                  _ -> t
+    trimEnd = readdSpace . collapseFinalNewlines . T.dropWhileEnd isSpaceOrTab
+    readdSpace t = case T.unsnoc t of
+                     Just (_, '\\') -> t <> " " -- ends with '\_'
+                     _ -> t
+    collapseFinalNewlines t = case T.unsnoc t of
+                                 Just (_, '\n') -> trimr t <> "\n"
+                                 _ -> t
+    isSpaceOrTab c = c == ' ' || c == '\t'
 
 -- | Strip leading and trailing characters from string
 stripFirstAndLast :: T.Text -> T.Text
@@ -235,20 +251,23 @@ camelCaseStrToHyphenated (a:rest) = toLower a:camelCaseStrToHyphenated rest
 toRomanNumeral :: Int -> T.Text
 toRomanNumeral x
   | x >= 4000 || x < 0 = "?"
-  | x >= 1000 = "M" <> toRomanNumeral (x - 1000)
-  | x >= 900  = "CM" <> toRomanNumeral (x - 900)
-  | x >= 500  = "D" <> toRomanNumeral (x - 500)
-  | x >= 400  = "CD" <> toRomanNumeral (x - 400)
-  | x >= 100  = "C" <> toRomanNumeral (x - 100)
-  | x >= 90   = "XC" <> toRomanNumeral (x - 90)
-  | x >= 50   = "L"  <> toRomanNumeral (x - 50)
-  | x >= 40   = "XL" <> toRomanNumeral (x - 40)
-  | x >= 10   = "X" <> toRomanNumeral (x - 10)
-  | x == 9    = "IX"
-  | x >= 5    = "V" <> toRomanNumeral (x - 5)
-  | x == 4    = "IV"
-  | x >= 1    = "I" <> toRomanNumeral (x - 1)
-  | otherwise = ""
+  | otherwise = T.pack (go x)
+  where
+    go n
+      | n >= 1000 = 'M'       : go (n - 1000)
+      | n >= 900  = 'C' : 'M' : go (n - 900)
+      | n >= 500  = 'D'       : go (n - 500)
+      | n >= 400  = 'C' : 'D' : go (n - 400)
+      | n >= 100  = 'C'       : go (n - 100)
+      | n >= 90   = 'X' : 'C' : go (n - 90)
+      | n >= 50   = 'L'       : go (n - 50)
+      | n >= 40   = 'X' : 'L' : go (n - 40)
+      | n >= 10   = 'X'       : go (n - 10)
+      | n == 9    = "IX"
+      | n >= 5    = 'V'       : go (n - 5)
+      | n == 4    = "IV"
+      | n >= 1    = 'I'       : go (n - 1)
+      | otherwise = []
 
 -- | Convert tabs to spaces. Tabs will be preserved if tab stop is set to 0.
 tabFilter :: Int       -- ^ Tab stop
@@ -261,7 +280,7 @@ tabFilter tabStop = T.unlines . map go . T.lines
          in  if T.null s2
                 then s1
                 else s1 <> T.replicate
-                       (tabStop - (T.length s1 `mod` tabStop)) (T.pack " ")
+                       (tabStop - (T.length s1 `mod` tabStop)) " "
                        <> go (T.drop 1 s2)
 
 --
@@ -359,23 +378,55 @@ deNote x        = x
 -- Footnotes are skipped (since we don't want their contents in link
 -- labels).
 stringify :: Walkable Inline a => a -> T.Text
-stringify = query go . walk fixInlines
-  where go :: Inline -> T.Text
-        go Space                                       = " "
-        go SoftBreak                                   = " "
-        go (Str x)                                     = x
-        go (Code _ x)                                  = x
-        go (Math _ x)                                  = x
-        go (RawInline (Format "html") (T.unpack -> ('<':'b':'r':_)))
-                                                       = " " -- see #2105
-        go LineBreak                                   = " "
-        go _                                           = ""
+stringify = T.concat . query go . walk fixInlines
+  where go :: Inline -> [T.Text]
+        go Space        = [" "]
+        go SoftBreak    = [" "]
+        go (Str x)      = [x]
+        go (Code _ x)   = [x]
+        go (Math _ x)   = [x]
+        go (RawInline (Format "html") t)
+          | "<br" `T.isPrefixOf` t = [" "] -- see #2105
+        go LineBreak    = [" "]
+        go _            = []
 
         fixInlines :: Inline -> Inline
         fixInlines (Cite _ ils) = Cite [] ils
         fixInlines (Note _) = Note []
         fixInlines (q@Quoted{}) = deQuote q
         fixInlines x = x
+
+-- | Like 'stringify', but specialized to sequences of inlines
+-- (e.g. @['Inline']@ or 'Inlines').  Produces the same result as
+-- 'stringify' in a single pass, without rebuilding the tree.
+stringifyInlines :: Foldable t => t Inline -> T.Text
+stringifyInlines ils0 = T.concat $ foldr go [] ils0
+  where
+    go :: Inline -> [T.Text] -> [T.Text]
+    go il acc = case il of
+      Str x           -> x : acc
+      Space           -> " " : acc
+      SoftBreak       -> " " : acc
+      Code _ x        -> x : acc
+      Math _ x        -> x : acc
+      LineBreak       -> " " : acc
+      RawInline (Format "html") t
+        | "<br" `T.isPrefixOf` t -> " " : acc -- see #2105
+      RawInline _ _   -> acc
+      Note _          -> acc -- footnotes are skipped
+      Cite _ ils      -> foldr go acc ils -- citation metadata is dropped
+      Quoted SingleQuote ils -> "\8216" : foldr go ("\8217" : acc) ils
+      Quoted DoubleQuote ils -> "\8220" : foldr go ("\8221" : acc) ils
+      Emph ils        -> foldr go acc ils
+      Underline ils   -> foldr go acc ils
+      Strong ils      -> foldr go acc ils
+      Strikeout ils   -> foldr go acc ils
+      Superscript ils -> foldr go acc ils
+      Subscript ils   -> foldr go acc ils
+      SmallCaps ils   -> foldr go acc ils
+      Span _ ils      -> foldr go acc ils
+      Link _ ils _    -> foldr go acc ils
+      Image _ ils _   -> foldr go acc ils
 
 -- | Unwrap 'Quoted' inline elements, enclosing the contents with
 -- English-style Unicode quotes instead.
@@ -407,16 +458,21 @@ compactify items =
   let (others, final) = (init items, last items)
   in  case reverse (B.toList final) of
            (Para a:xs)
-             | null [Para x | Para x <- xs ++ concatMap B.toList others]
+             | not (any isPara xs || any (any isPara . B.toList) others)
              -> others ++ [B.fromList (reverse (Plain a : xs))]
-           _ | null [Para x | Para x <- concatMap B.toList items]
+           _ | not (any (any isPara . B.toList) items)
              -> items
            _ -> map (fmap plainToPara) items
 
+-- | Convert a @Plain@ block to a @Para@; leave other blocks unchanged.
 plainToPara :: Block -> Block
 plainToPara (Plain ils) = Para ils
 plainToPara x = x
 
+-- | Convert a @Para@ block to a @Plain@; leave other blocks unchanged.
+paraToPlain :: Block -> Block
+paraToPlain (Para ils) = Plain ils
+paraToPlain x = x
 
 -- | Like @compactify@, but acts on items of definition lists.
 compactifyDL :: [(Inlines, [Blocks])] -> [(Inlines, [Blocks])]
@@ -431,6 +487,28 @@ compactifyDL items =
              _     -> items
         _          -> items
 
+-- | If every cell of the table is either empty or consists of a
+-- single Para or Plain element, convert all Para to Plain for a compact
+-- table.
+compactifyTable ::
+  (Walkable Block a, Walkable [Block] a, Walkable Inline a) => a -> a
+compactifyTable x = if isSimpleTable x
+                       then walk fixNotes $ walk paraToPlain x
+                       else x
+ where
+  isSimpleCell :: [Block] -> All
+  isSimpleCell [] = All True
+  isSimpleCell [Para _] = All True
+  isSimpleCell [Plain _] = All True
+  isSimpleCell _ = All False
+  -- check only lists inside tables, not a list containing a table:
+  isSimpleTable = getAll . query isSimpleTableBlock
+  isSimpleTableBlock :: Block -> All
+  isSimpleTableBlock b@Table{} = query isSimpleCell b
+  isSimpleTableBlock _ = All True
+  -- walk descends into the notes, so we need to fix them back up:
+  fixNotes (Note [Plain ils]) = Note [Para ils]
+  fixNotes i = i
 
 -- | Combine a list of lines by adding hard linebreaks.
 combineLines :: [[Inline]] -> [Inline]
@@ -453,7 +531,8 @@ figureDiv (ident, classes, kv) (Caption shortcapt longcapt) body =
               , ["figure"] `union` classes
               , kv
               )
-      captkv = maybe mempty (\s -> [("short-caption", stringify s)]) shortcapt
+      captkv = maybe mempty (\s -> [("short-caption", stringifyInlines s)])
+                 shortcapt
       capt = [Div ("", ["caption"], captkv) longcapt | not (null longcapt)]
   in Div divattr (body ++ capt)
 
@@ -465,7 +544,7 @@ isPara _        = False
 -- | Convert Pandoc inline list to plain text identifier.
 inlineListToIdentifier :: Extensions -> [Inline] -> T.Text
 inlineListToIdentifier exts =
-  textToIdentifier exts . stringify . unEmojify
+  textToIdentifier exts . stringifyInlines . unEmojify
   where
     unEmojify :: [Inline] -> [Inline]
     unEmojify
@@ -559,16 +638,25 @@ makeSectionsWithOffsets numoffsets numbering mbBaseLevel bs =
       | all (\case
                Header level' _ _ -> level' > level
                _                 -> True) ys
-      , "column" `notElem` dclasses
-      , "columns" `notElem` dclasses
-      , "fragment" `notElem` dclasses = do
+      , "section" `elem` dclasses
+        || ("column" `notElem` dclasses &&
+            "columns" `notElem` dclasses &&
+            "fragment" `notElem` dclasses &&
+            "cell" `notElem` dclasses) = do
     inner <- go (Header level hattr title':ys)
     rest <- go xs
     return $
       case inner of
-            [Div divattr'@(dident',_,_) zs]
-              | T.null dident || T.null dident' || dident == dident'
-              -> Div (combineAttr divattr' divattr) zs : rest
+            [Div divattr'@(dident',_,_) zs@(Header level' hattr' title'' : zs')]
+              | dident == dident'
+                -> Div (combineAttr divattr' divattr) zs : rest
+              | (_,dclasses',dkvs) <- combineAttr divattr' divattr
+              , ("",hclasses,hkvs) <- hattr'
+                -> if T.null dident
+                      then Div (dident',dclasses',dkvs) zs : rest
+                      else Div (dident,dclasses',dkvs)
+                             (Header level' (dident',hclasses,hkvs) title''
+                               : zs') : rest
             _ -> Div divattr inner : rest
   go (Div attr xs : rest) = do
     xs' <- go xs
@@ -607,6 +695,18 @@ uniqueIdent exts title' usedIdents =
                      x  -> x
     numIdent n = baseIdent <> "-" <> tshow n
 
+-- | True if inlines include a LineBreak (possibly embedded), with the exception
+-- of line breaks in Notes.
+hasLineBreaks :: [Inline] -> Bool
+hasLineBreaks = getAny . query isLineBreak . walk removeNote
+  where
+    removeNote :: Inline -> Inline
+    removeNote (Note _) = Str ""
+    removeNote x        = x
+    isLineBreak :: Inline -> Any
+    isLineBreak LineBreak = Any True
+    isLineBreak _         = Any False
+
 -- | True if block is a Header block.
 isHeaderBlock :: Block -> Bool
 isHeaderBlock Header{} = True
@@ -641,8 +741,13 @@ taskListItemFromAscii :: Extensions -> [Block] -> [Block]
 taskListItemFromAscii = handleTaskListItem fromMd
   where
     fromMd (Str "[" : Space : Str "]" : Space : is) = Str "☐" : Space : is
+    fromMd (Str "[ ]"                 : Space : is) = Str "☐" : Space : is
     fromMd (Str "[x]"                 : Space : is) = Str "☒" : Space : is
     fromMd (Str "[X]"                 : Space : is) = Str "☒" : Space : is
+    fromMd [Str "[" , Space , Str "]"] = [Str "☐"]
+    fromMd [Str "[ ]"]                 = [Str "☐"]
+    fromMd [Str "[x]"]                 = [Str "☒"]
+    fromMd [Str "[X]"]                 = [Str "☒"]
     fromMd is = is
 
 -- | Convert a list item containing text starting with @U+2610 BALLOT BOX@
@@ -650,6 +755,10 @@ taskListItemFromAscii = handleTaskListItem fromMd
 taskListItemToAscii :: Extensions -> [Block] -> [Block]
 taskListItemToAscii = handleTaskListItem toMd
   where
+    toMd [Str "☐"] = [rawMd "[ ]"]
+    toMd [Str "☒"] = [rawMd "[x]"]
+    toMd [Str "❏"] = [rawMd "[ ]"]
+    toMd [Str "✓"] = [rawMd "[x]"]
     toMd (Str "☐" : Space : is) = rawMd "[ ]" : Space : is
     toMd (Str "☒" : Space : is) = rawMd "[x]" : Space : is
     toMd (Str "❏" : Space : is) = rawMd "[ ]" : Space : is
@@ -675,9 +784,10 @@ addMetaField :: ToMetaValue a
              -> Meta
              -> Meta
 addMetaField key val (Meta meta) =
-  Meta $ M.insertWith combine key (toMetaValue val) meta
-  where combine newval (MetaList xs) = MetaList (xs ++ tolist newval)
-        combine newval x             = MetaList [x, newval]
+  Meta $ MF.alter (Just . maybe newval (combine newval)) key meta
+  where newval = toMetaValue val
+        combine newval' (MetaList xs) = MetaList (xs ++ tolist newval')
+        combine newval' x            = MetaList [x, newval']
         tolist (MetaList ys) = ys
         tolist y             = [y]
 
@@ -703,7 +813,8 @@ formatCode attr = B.fromList . walk fmt . B.toList
     fmt = concatMap go . groupBy (\a b -> isPlaintext a && isPlaintext b)
       where
         go xs
-          | all isPlaintext xs = B.toList $ B.codeWith attr $ stringify xs
+          | all isPlaintext xs = B.toList $ B.codeWith attr $
+                                   stringifyInlines xs
           | otherwise = xs
 
 --
@@ -713,11 +824,12 @@ formatCode attr = B.fromList . walk fmt . B.toList
 -- | Render HTML tags.
 renderTags' :: [Tag T.Text] -> T.Text
 renderTags' = renderTagsOptions
-               renderOptions{ optMinimize = matchTags ["hr", "br", "img",
-                                                       "meta", "link", "col",
-                                                       "use", "path", "rect"]
-                            , optRawTag   = matchTags ["script", "style"] }
-              where matchTags tags = flip elem tags . T.toLower
+               renderOptions{ optMinimize = \t -> T.toLower t `Set.member` minimizeTags
+                            , optRawTag   = \t -> T.toLower t `Set.member` rawTags }
+  where
+    minimizeTags = Set.fromList ["hr","br","img","meta","link","col",
+                                 "use","path","rect"]
+    rawTags = Set.fromList ["script","style"]
 
 --
 -- File handling
@@ -733,7 +845,7 @@ inDirectory path action = E.bracket
 -- | Canonicalizes a file path by removing redundant @.@ and @..@.
 makeCanonical :: FilePath -> FilePath
 makeCanonical = Posix.joinPath . transformPathParts . splitDirectories
- where  transformPathParts = reverse . foldl' go []
+ where  transformPathParts = reverse . L.foldl' go []
         go as        "."  = as
         go ("..":as) ".." = ["..", ".."] <> as
         go (_:as)    ".." = as
@@ -749,7 +861,7 @@ makeCanonical = Posix.joinPath . transformPathParts . splitDirectories
 -- > collapseFilePath "parent/foo/.." ==  "parent"
 -- > collapseFilePath "/parent/foo/../../bar" ==  "/bar"
 collapseFilePath :: FilePath -> FilePath
-collapseFilePath = Posix.joinPath . reverse . foldl' go [] . splitDirectories
+collapseFilePath = Posix.joinPath . reverse . L.foldl' go [] . splitDirectories
   where
     go rs "." = rs
     go r@(p:rs) ".." = case p of

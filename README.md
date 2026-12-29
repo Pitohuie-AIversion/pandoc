@@ -28,6 +28,7 @@ It can convert *from*
 
 <div id="input-formats">
 
+- `asciidoc` ([AsciiDoc](https://asciidoc.org/) markup)
 - `bibtex` ([BibTeX](https://ctan.org/pkg/bibtex) bibliography)
 - `biblatex` ([BibLaTeX](https://ctan.org/pkg/biblatex) bibliography)
 - `bits` ([BITS](https://jats.nlm.nih.gov/extensions/bits/) XML, alias
@@ -53,6 +54,8 @@ It can convert *from*
 - `fb2`
   ([FictionBook2](http://www.fictionbook.org/index.php/Eng:XML_Schema_Fictionbook_2.1)
   e-book)
+- `fodt` (flat [OpenDocument text
+  document](https://en.wikipedia.org/wiki/OpenDocument))
 - `gfm` ([GitHub-Flavored
   Markdown](https://help.github.com/articles/github-flavored-markdown/)),
   or the deprecated and less accurate `markdown_github`; use
@@ -79,7 +82,7 @@ It can convert *from*
 - `markdown_strict` (original unextended
   [Markdown](https://daringfireball.net/projects/markdown/))
 - `mediawiki` ([MediaWiki
-  markup](https://www.mediawiki.org/wiki/Help:Formatting))
+  markup](https://www.mediawiki.org/wiki/Special:MyLanguage/Help:Formatting))
 - `man` ([roff man](https://man.cx/groff_man(7)))
 - `mdoc` ([mdoc](https://mandoc.bsd.lv/man/mdoc.7.html) manual page
   markup)
@@ -87,10 +90,12 @@ It can convert *from*
 - `native` (native Haskell)
 - `odt` ([OpenDocument text
   document](https://en.wikipedia.org/wiki/OpenDocument))
-- `opml` ([OPML](http://dev.opml.org/spec2.html))
+- `opml` ([OPML](https://opml.org/spec2.opml))
 - `org` ([Emacs Org mode](https://orgmode.org))
 - `pod` (Perl’s [Plain Old
   Documentation](https://perldoc.perl.org/perlpod))
+- `pptx`
+  ([PowerPoint](https://en.wikipedia.org/wiki/Microsoft_PowerPoint))
 - `ris` ([RIS](https://en.wikipedia.org/wiki/RIS_(file_format))
   bibliography)
 - `rtf` ([Rich Text
@@ -105,6 +110,9 @@ It can convert *from*
   markup](https://twiki.org/cgi-bin/view/TWiki/TextFormattingRules))
 - `typst` ([typst](https://typst.app))
 - `vimwiki` ([Vimwiki](https://vimwiki.github.io))
+- `xlsx` ([Excel
+  spreadsheet](https://en.wikipedia.org/wiki/Microsoft_Excel#File_formats))
+- `xml` (XML version of native AST)
 - the path of a custom Lua reader, see [Custom readers and
   writers](https://pandoc.org/MANUAL.html#custom-readers-and-writers)
   below
@@ -119,10 +127,21 @@ It can convert *to*
   codes](https://en.wikipedia.org/wiki/ANSI_escape_code), for terminal
   viewing)
 - `asciidoc` (modern [AsciiDoc](https://asciidoc.org/) as interpreted by
-  [AsciiDoctor](https://asciidoctor.org/))
+  [Asciidoctor](https://asciidoctor.org/))
 - `asciidoc_legacy` ([AsciiDoc](https://asciidoc.org/) as interpreted by
   [`asciidoc-py`](https://github.com/asciidoc-py/asciidoc-py)).
 - `asciidoctor` (deprecated synonym for `asciidoc`)
+- `bbcode` [BBCode](https://www.bbcode.org/reference.php)
+- `bbcode_fluxbb` [BBCode
+  (FluxBB)](https://web.archive.org/web/20210623155046/https://fluxbb.org/forums/help.php#bbcode)
+- `bbcode_phpbb` [BBCode
+  (phpBB)](https://www.phpbb.com/community/help/bbcode)
+- `bbcode_steam` [BBCode
+  (Steam)](https://steamcommunity.com/comment/ForumTopic/formattinghelp)
+- `bbcode_hubzilla` [BBCode
+  (Hubzilla)](https://hubzilla.org/help/member/bbcode)
+- `bbcode_xenforo` [BBCode
+  (xenForo)](https://www.xenfocus.com/community/help/bb-codes/)
 - `beamer` ([LaTeX beamer](https://ctan.org/pkg/beamer) slide show)
 - `bibtex` ([BibTeX](https://ctan.org/pkg/bibtex) bibliography)
 - `biblatex` ([BibLaTeX](https://ctan.org/pkg/biblatex) bibliography)
@@ -144,6 +163,8 @@ It can convert *to*
 - `fb2`
   ([FictionBook2](http://www.fictionbook.org/index.php/Eng:XML_Schema_Fictionbook_2.1)
   e-book)
+- `fodt` (flat [OpenDocument text
+  document](https://en.wikipedia.org/wiki/OpenDocument))
 - `gfm` ([GitHub-Flavored
   Markdown](https://help.github.com/articles/github-flavored-markdown/)),
   or the deprecated and less accurate `markdown_github`; use
@@ -157,7 +178,7 @@ It can convert *to*
   markup](https://www.w3.org/TR/html-polyglot/))
 - `html4` ([XHTML](https://www.w3.org/TR/xhtml1/) 1.0 Transitional)
 - `icml` ([InDesign
-  ICML](https://manualzz.com/doc/9627253/adobe-indesign-cs6-idml-cookbook))
+  ICML](https://web.archive.org/web/20211006210211/https://wwwimages.adobe.com/www.adobe.com/content/dam/acom/en/devnet/indesign/sdk/cs6/idml/idml-cookbook.pdf))
 - `ipynb` ([Jupyter
   notebook](https://nbformat.readthedocs.io/en/latest/))
 - `jats_archiving` ([JATS](https://jats.nlm.nih.gov) XML, Archiving and
@@ -183,13 +204,13 @@ It can convert *to*
   [Markdown](https://daringfireball.net/projects/markdown/))
 - `markua` ([Markua](https://leanpub.com/markua/read))
 - `mediawiki` ([MediaWiki
-  markup](https://www.mediawiki.org/wiki/Help:Formatting))
+  markup](https://www.mediawiki.org/wiki/Special:MyLanguage/Help:Formatting))
 - `ms` ([roff ms](https://man.cx/groff_ms(7)))
 - `muse` ([Muse](https://amusewiki.org/library/manual))
 - `native` (native Haskell)
 - `odt` ([OpenDocument text
   document](https://en.wikipedia.org/wiki/OpenDocument))
-- `opml` ([OPML](http://dev.opml.org/spec2.html))
+- `opml` ([OPML](https://opml.org/spec2.opml))
 - `opendocument` ([OpenDocument
   XML](https://www.oasis-open.org/2021/06/16/opendocument-v1-3-oasis-standard-published/))
 - `org` ([Emacs Org mode](https://orgmode.org))
@@ -204,6 +225,7 @@ It can convert *to*
   Format](https://en.wikipedia.org/wiki/Rich_Text_Format))
 - `texinfo` ([GNU Texinfo](https://www.gnu.org/software/texinfo/))
 - `textile` ([Textile](https://textile-lang.com))
+- `t2t` ([txt2tags](https://txt2tags.org))
 - `slideous` ([Slideous](https://goessner.net/articles/slideous/) HTML
   and JavaScript slide show)
 - `slidy` ([Slidy](https://www.w3.org/Talks/Tools/Slidy2/) HTML and
@@ -216,6 +238,9 @@ It can convert *to*
   slide show)
 - `tei` ([TEI Simple](https://github.com/TEIC/TEI-Simple))
 - `typst` ([typst](https://typst.app))
+- `vimdoc`
+  ([Vimdoc](https://vimhelp.org/helphelp.txt.html#help-writing))
+- `xml` (XML version of native AST)
 - `xwiki` ([XWiki
   markup](https://www.xwiki.org/xwiki/bin/view/Documentation/UserGuide/Features/XWikiSyntax/))
 - `zimwiki` ([ZimWiki
@@ -262,8 +287,9 @@ Pandoc’s website contains a full [User’s
 Guide](https://pandoc.org/MANUAL.html). It is also available
 [here](MANUAL.txt) as pandoc-flavored Markdown. The website also
 contains some [examples of the use of
-pandoc](https://pandoc.org/demos.html) and a limited [online
-demo](https://pandoc.org/try).
+pandoc](https://pandoc.org/demos.html), a limited [online
+demo](https://pandoc.org/try), and a [WebAssembly-based online
+demo](https://pandoc.org/app).
 
 ## Contributing
 

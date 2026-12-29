@@ -14,14 +14,14 @@ module Text.Pandoc.Readers.LaTeX.Math
   )
 where
 import Data.Maybe (fromMaybe, mapMaybe, listToMaybe)
-import Data.List (foldl')
+import qualified Data.List as L
 import Text.Pandoc.Walk (walk)
 import Text.Pandoc.Builder as B
 import qualified Data.Sequence as Seq
 import Text.Pandoc.Readers.LaTeX.Parsing
 import Text.Pandoc.TeX
 import Text.Pandoc.Class
-import Text.Pandoc.Shared (trimMath, stripTrailingNewlines)
+import Text.Pandoc.Shared (trimMath, trimr)
 import Text.Pandoc.Parsing hiding (blankline, mathDisplay, mathInline,
                             optional, space, spaces, withRaw, (<|>))
 import Control.Applicative ((<|>), optional)
@@ -40,12 +40,15 @@ withMathMode p = do
 dollarsMath :: PandocMonad m => LP m Inlines
 dollarsMath = do
   symbol '$'
-  display <- option False (True <$ symbol '$')
-  (do contents <- try $ untokenize <$> withMathMode (pDollarsMath 0)
-      if display
-         then mathDisplay contents <$ symbol '$'
-         else return $ mathInline contents)
-   <|> (guard display >> return (mathInline ""))
+  -- math mode starts here: a macro after the $ is expanded in math
+  -- mode, so that e.g. \ifmmode in it is true
+  withMathMode $ do
+    display <- option False (True <$ symbol '$')
+    (do contents <- try $ untokenize <$> pDollarsMath 0
+        if display
+           then mathDisplay contents <$ symbol '$'
+           else return $ mathInline contents)
+     <|> (guard display >> return (mathInline ""))
 
 -- Int is number of embedded groupings
 pDollarsMath :: PandocMonad m => Int -> LP m [Tok]
@@ -82,7 +85,7 @@ mathEnv :: PandocMonad m => Text -> LP m Text
 mathEnv name = withMathMode $ do
   optional blankline
   res <- manyTill anyTok (end_ name)
-  return $ stripTrailingNewlines $ untokenize res
+  return $ trimr $ untokenize res
 
 inlineEnvironment :: PandocMonad m => LP m Inlines
 inlineEnvironment = try $ do
@@ -135,16 +138,13 @@ theoremstyle = do
     Just sty -> updateState $ \s -> s{ sLastTheoremStyle = sty }
   return mempty
 
-newtheorem :: PandocMonad m => LP m Inlines -> LP m Blocks
-newtheorem inline = do
-  number <- option True (False <$ symbol '*' <* sp)
+newtheorem :: PandocMonad m => Bool -> LP m Blocks
+newtheorem number = do
   name <- untokenize <$> braced
+  series <- optional $ guard number *> (untokenize <$> bracketedToks)
   sp
-  series <- option Nothing $ Just . untokenize <$> bracketedToks
-  sp
-  showName <- tokWith inline
-  sp
-  syncTo <- option Nothing $ Just . untokenize <$> bracketedToks
+  showName <- braced <|> ((:[]) <$> anyTok)
+  syncTo <- optional $ guard number *> (untokenize <$> bracketedToks)
   sty <- sLastTheoremStyle <$> getState
   let spec = TheoremSpec { theoremName = showName
                          , theoremStyle = sty
@@ -160,7 +160,7 @@ newtheorem inline = do
 extractLabelFromBlock :: Block -> Maybe Text
 extractLabelFromBlock (Para inlines) = extractLabel Nothing inlines
   where
-    extractLabel = foldl' go
+    extractLabel = L.foldl' go
     go :: Maybe Text -> Inline -> Maybe Text
     go (Just t) _ = Just t
     go Nothing (Span (_, _, attrs) _) = lookup "label" attrs
@@ -168,8 +168,12 @@ extractLabelFromBlock (Para inlines) = extractLabel Nothing inlines
 extractLabelFromBlock _ = Nothing
 
 theoremEnvironment :: PandocMonad m
-                   => LP m Blocks -> LP m Inlines -> Text -> LP m Blocks
-theoremEnvironment blocks opt name = do
+                   => LP m Blocks
+                   -> LP m Inlines
+                   -> LP m Inlines
+                   -> Text
+                   -> LP m Blocks
+theoremEnvironment blocks inlines opt name = do
   resetCaption
   tmap <- sTheoremMap <$> getState
   case M.lookup name tmap of
@@ -206,7 +210,8 @@ theoremEnvironment blocks opt name = do
                          PlainStyle      -> B.strong
                          DefinitionStyle -> B.strong
                          RemarkStyle     -> B.emph
-       let title = titleEmph (theoremName tspec <> number)
+       tname <- parseFromToks inlines (theoremName tspec)
+       let title = titleEmph (tname <> number)
                       <> optTitle <> "." <> space
        return $ divWith (fromMaybe "" mblabel, [name], [])
               $ addTitle title

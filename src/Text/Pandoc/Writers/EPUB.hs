@@ -1,4 +1,3 @@
-{-# LANGUAGE CPP                 #-}
 {-# LANGUAGE FlexibleContexts    #-}
 {-# LANGUAGE PatternGuards       #-}
 {-# LANGUAGE OverloadedStrings   #-}
@@ -22,11 +21,13 @@ import Control.Monad (mplus, unless, when, zipWithM)
 import Control.Monad.Except (catchError, throwError)
 import Control.Monad.State.Strict (State, StateT, evalState, evalStateT, get,
                                    gets, lift, modify)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as B
 import qualified Data.ByteString.Lazy.Char8 as B8
 import Data.Char (isAlphaNum, isAscii, isDigit)
-import Data.List (isInfixOf, isPrefixOf)
-import qualified Data.Map as M
+import Data.List (isPrefixOf)
+import qualified Data.HashMap.Strict.InsOrd as OM
+import qualified Text.Pandoc.MetaFields as MF
 import Data.Maybe (fromMaybe, isNothing, mapMaybe, isJust, catMaybes)
 import qualified Data.Set as Set
 import qualified Data.Text as T
@@ -38,7 +39,7 @@ import Text.Pandoc.Builder (fromList, setMeta)
 import Text.Pandoc.Writers.Shared (ensureValidXmlIdentifiers)
 import Data.Tree (Tree(..))
 import Text.Pandoc.Class (PandocMonad, report)
-import qualified Text.Pandoc.Class.PandocPure as P
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Text.Pandoc.Data (readDataFile)
 import qualified Text.Pandoc.Class.PandocMonad as P
 import Data.Time
@@ -48,17 +49,17 @@ import Text.Pandoc.ImageSize
 import Text.Pandoc.Logging
 import Text.Pandoc.MIME (MimeType, extensionFromMimeType, getMimeType)
 import Text.Pandoc.URI (urlEncode)
-import Text.Pandoc.Options (EPUBVersion (..), HTMLMathMethod (..),
+import Text.Pandoc.Options (EPUBVersion (..), MathMethod (..),
                             ObfuscationMethod (NoObfuscation), WrapOption (..),
                             WriterOptions (..))
 import Text.Pandoc.Shared (normalizeDate, renderTags',
-                           stringify, uniqueIdent, tshow)
+                           stringify, stringifyInlines, uniqueIdent, tshow)
 import qualified Text.Pandoc.UTF8 as UTF8
 import Text.Pandoc.UUID (getRandomUUID)
-import Text.Pandoc.Walk (walk, walkM)
+import Text.Pandoc.Walk (query, walk, walkM)
 import Text.Pandoc.Writers.HTML (writeHtmlStringForEPUB)
 import Text.Printf (printf)
-import Text.Pandoc.XML.Light
+import Text.Pandoc.XML.Tree
 import Text.Pandoc.XML (escapeStringForXML)
 import Text.DocTemplates (FromContext(lookupContext), Context(..),
                           ToContext(toVal), Val(..))
@@ -178,7 +179,7 @@ getEPUBMetadata opts meta = do
   let md = metadataFromMeta opts meta
   elts <- case writerEpubMetadata opts of
             Nothing -> return []
-            Just t -> case parseXMLContents (TL.fromStrict t) of
+            Just t -> case parseXMLContents t of
                           Left msg -> throwError $
                             PandocXMLError "epub metadata" msg
                           Right ns -> return (onlyElems ns)
@@ -204,18 +205,19 @@ getEPUBMetadata opts meta = do
                        return m{ epubLanguage = localeLang }
           else return m
   let fixDate m =
-       if null (epubDate m)
-          then do
+       -- drop dates we could not normalize (dc:date must not be empty)
+       case filter (not . T.null . dateText) (epubDate m) of
+         [] -> do
             currentTime <- lift P.getTimestamp
             return $ m{ epubDate = [ Date{
                              dateText = showDateTimeISO8601 currentTime
                            , dateEvent = Nothing } ] }
-          else return m
+         ds -> return m{ epubDate = ds }
   let addAuthor m =
        if any (\c -> creatorRole c == Just "aut") $ epubCreator m
           then return m
           else do
-            let authors' = map stringify $ docAuthors meta
+            let authors' = map stringifyInlines $ docAuthors meta
             let toAuthor name = Creator{ creatorText = name
                                        , creatorRole = Just "aut"
                                        , creatorFileAs = Nothing }
@@ -280,7 +282,7 @@ addMetadataFromXML _ md = md
 
 metaValueToString :: MetaValue -> Text
 metaValueToString (MetaString s)    = s
-metaValueToString (MetaInlines ils) = stringify ils
+metaValueToString (MetaInlines ils) = stringifyInlines ils
 metaValueToString (MetaBlocks bs)   = stringify bs
 metaValueToString (MetaBool True)   = "true"
 metaValueToString (MetaBool False)  = "false"
@@ -301,42 +303,42 @@ getIdentifier :: Meta -> [Identifier]
 getIdentifier meta = getList "identifier" meta handleMetaValue
   where handleMetaValue (MetaMap m) =
            Identifier{ identifierText = maybe "" metaValueToString
-                                        $ M.lookup "text" m
+                                        $ MF.lookup "text" m
                      , identifierScheme = metaValueToString <$>
-                                          M.lookup "scheme" m }
+                                          MF.lookup "scheme" m }
         handleMetaValue mv = Identifier (metaValueToString mv) Nothing
 
 getTitle :: Meta -> [Title]
 getTitle meta = getList "title" meta handleMetaValue
   where handleMetaValue (MetaMap m) =
-           Title{ titleText = maybe "" metaValueToString $ M.lookup "text" m
-                , titleFileAs = metaValueToString <$> M.lookup "file-as" m
-                , titleType = metaValueToString <$> M.lookup "type" m }
+           Title{ titleText = maybe "" metaValueToString $ MF.lookup "text" m
+                , titleFileAs = metaValueToString <$> MF.lookup "file-as" m
+                , titleType = metaValueToString <$> MF.lookup "type" m }
         handleMetaValue mv = Title (metaValueToString mv) Nothing Nothing
 
 getCreator :: T.Text -> Meta -> [Creator]
 getCreator s meta = getList s meta handleMetaValue
   where handleMetaValue (MetaMap m) =
-           Creator{ creatorText = maybe "" metaValueToString $ M.lookup "text" m
-                  , creatorFileAs = metaValueToString <$> M.lookup "file-as" m
-                  , creatorRole = metaValueToString <$> M.lookup "role" m }
+           Creator{ creatorText = maybe "" metaValueToString $ MF.lookup "text" m
+                  , creatorFileAs = metaValueToString <$> MF.lookup "file-as" m
+                  , creatorRole = metaValueToString <$> MF.lookup "role" m }
         handleMetaValue mv = Creator (metaValueToString mv) Nothing Nothing
 
 getDate :: T.Text -> Meta -> [Date]
 getDate s meta = getList s meta handleMetaValue
   where handleMetaValue (MetaMap m) =
            Date{ dateText = fromMaybe "" $
-                   M.lookup "text" m >>= normalizeDate' . metaValueToString
-               , dateEvent = metaValueToString <$> M.lookup "event" m }
+                   MF.lookup "text" m >>= normalizeDate' . metaValueToString
+               , dateEvent = metaValueToString <$> MF.lookup "event" m }
         handleMetaValue mv = Date { dateText = fromMaybe "" $ normalizeDate' $ metaValueToString mv
                                   , dateEvent = Nothing }
 
 getSubject :: T.Text -> Meta -> [Subject]
 getSubject s meta = getList s meta handleMetaValue
   where handleMetaValue (MetaMap m) =
-           Subject{ subjectText = maybe "" metaValueToString $ M.lookup "text" m
-                  , subjectAuthority = metaValueToString <$> M.lookup "authority" m
-                  , subjectTerm = metaValueToString <$> M.lookup "term" m }
+           Subject{ subjectText = maybe "" metaValueToString $ MF.lookup "text" m
+                  , subjectAuthority = metaValueToString <$> MF.lookup "authority" m
+                  , subjectTerm = metaValueToString <$> MF.lookup "term" m }
         handleMetaValue mv = Subject (metaValueToString mv) Nothing Nothing
 
 metadataFromMeta :: WriterOptions -> Meta -> EPUBMetadata
@@ -405,11 +407,11 @@ metadataFromMeta opts meta = EPUBMetadata{
                               _          -> Nothing
         ibooksFields = case lookupMeta "ibooks" meta of
                             Just (MetaMap mp)
-                               -> M.toList $ M.map metaValueToString mp
+                               -> MF.toList $ fmap metaValueToString mp
                             _  -> []
         calibreFields = case lookupMeta "calibre" meta of
                             Just (MetaMap mp)
-                               -> M.toList $ M.map metaValueToString mp
+                               -> MF.toList $ fmap metaValueToString mp
                             _  -> []
         accessModes = case lookupMeta "accessModes" meta of
                          Just (MetaList xs) -> map metaValueToString xs
@@ -434,6 +436,7 @@ writeEPUB2 :: PandocMonad m
           -> Pandoc         -- ^ Document to convert
           -> m B.ByteString
 writeEPUB2 = writeEPUB EPUB2
+{-# SPECIALIZE writeEPUB2 :: WriterOptions -> Pandoc -> PandocIO B.ByteString #-}
 
 -- | Produce an EPUB3 file from a Pandoc document.
 writeEPUB3 :: PandocMonad m
@@ -441,6 +444,7 @@ writeEPUB3 :: PandocMonad m
           -> Pandoc         -- ^ Document to convert
           -> m B.ByteString
 writeEPUB3 = writeEPUB EPUB3
+{-# SPECIALIZE writeEPUB3 :: WriterOptions -> Pandoc -> PandocIO B.ByteString #-}
 
 -- | Produce an EPUB file from a Pandoc document.
 writeEPUB :: PandocMonad m
@@ -466,8 +470,8 @@ pandocToEPUB :: PandocMonad m
 pandocToEPUB version opts doc = do
   let doc' = ensureValidXmlIdentifiers doc
   -- handle pictures
-  Pandoc meta blocks <- walkM (transformInline opts) doc' >>=
-                        walkM transformBlock
+  Pandoc meta blocks <- walkM (transformInline version opts) doc' >>=
+                        walkM (transformBlock version)
   picEntries <- mapMaybe (snd . snd) <$> gets stMediaPaths
 
   epubSubdir <- gets stEpubSubdir
@@ -483,7 +487,7 @@ pandocToEPUB version opts doc = do
                         [] -> case epubTitle metadata of
                                    []    -> "UNTITLED"
                                    (x:_) -> titleText x
-                        x  -> stringify x
+                        x  -> stringifyInlines x
 
   -- stylesheet
   stylesheets <- case epubStylesheets metadata of
@@ -497,22 +501,21 @@ pandocToEPUB version opts doc = do
   -- writer variables
   let vars :: Context Text
       vars = Context $
-               M.delete "css" .
-               M.insert "epub3"
+               OM.delete "css" .
+               OM.insert "epub3"
                  (toVal' $ if epub3 then "true" else "false") .
-               M.insert "lang" (toVal' $ epubLanguage metadata)
+               OM.insert "lang" (toVal' $ epubLanguage metadata)
              $ unContext $ writerVariables opts
 
   -- If True create paths relative to parent folder
   let cssvars :: Bool -> Context Text
-      cssvars useprefix = Context $ M.insert "css"
-                           (ListVal $ map
+      cssvars useprefix = Context $ OM.singleton "css" (
+                           ListVal $ map
                              (\e -> toVal' $
                                 (if useprefix then "../" else "") <>
                                 T.pack
                                  (makeRelative epubSubdir (eRelativePath e)))
                              stylesheetEntries)
-                             mempty
 
   -- Add additional options for the writer
   let opts' :: WriterOptions
@@ -528,7 +531,7 @@ pandocToEPUB version opts doc = do
   -- title page
   tpContent <- lift $ writeHtml opts'{
                                   writerVariables =
-                                      Context (M.fromList [
+                                      Context (OM.fromList [
                                         ("titlepage", toVal' "true"),
                                         ("body-type",  toVal' "frontmatter"),
                                         ("pagetitle", toVal $
@@ -589,14 +592,11 @@ pandocToEPUB version opts doc = do
                                     [("page-progression-direction", "rtl")]
                                   _  -> []
 
-  -- incredibly inefficient (TODO):
-  let containsMathML ent = epub3 &&
-                           "<math" `isInfixOf`
-        B8.unpack (fromEntry ent)
-  let containsSVG ent    = epub3 &&
-                           "<svg" `isInfixOf`
-        B8.unpack (fromEntry ent)
-  let props ent = ["mathml" | containsMathML ent] ++ ["svg" | containsSVG ent]
+  let props ent
+        | epub3 = let contents = B.toStrict (fromEntry ent)
+                  in  ["mathml" | "<math" `BS.isInfixOf` contents] ++
+                      ["svg" | "<svg" `BS.isInfixOf` contents]
+        | otherwise = []
 
   let chapterNode ent = unode "item" !
                            ([("id", toId $ makeRelative epubSubdir
@@ -633,6 +633,11 @@ pandocToEPUB version opts doc = do
                    metaValueToString $ lookupMeta "toc-title" meta
   currentTime <- lift P.getTimestamp
 
+  -- Create the navEntry using the metadata, all of the various writer options,
+  -- the CSS and HTML helpers, the document and toc title as well as the epub version and all of the sections
+  navEntry <- createNavEntry opts' meta metadata vars cssvars
+                writeHtml tocTitle version (chunkedTOC chunkedDoc)
+
   -- Construct the contentsData
   let contentsData = UTF8.fromTextLazy $ TL.fromStrict $ ppTopElement $
         unode "package" !
@@ -650,7 +655,9 @@ pandocToEPUB version opts doc = do
              , unode "item" ! ([("id","nav")
                                ,("href","nav.xhtml")
                                ,("media-type","application/xhtml+xml")] ++
-                               [("properties","nav") | epub3 ]) $ ()
+                               [("properties",
+                                  T.unwords ("nav" : props navEntry))
+                                 | epub3 ]) $ ()
              ] ++
              [ unode "item" ! [("id","stylesheet" <> tshow n)
                               , ("href", T.pack fp)
@@ -702,11 +709,6 @@ pandocToEPUB version opts doc = do
   -- Create the tocEntry from the metadata together with the sections and title.
   tocEntry <- createTocEntry opts' meta metadata plainTitle
                 (chunkedTOC chunkedDoc)
-
-  -- Create the navEntry using the metadata, all of the various writer options,
-  -- the CSS and HTML helpers, the document and toc title as well as the epub version and all of the sections
-  navEntry <- createNavEntry opts' meta metadata vars cssvars
-                writeHtml tocTitle version (chunkedTOC chunkedDoc)
 
   -- mimetype
   mimetypeEntry <- mkEntry "mimetype" $
@@ -770,7 +772,7 @@ createCoverPage meta metadata opts' vars cssvars writeHtml plainTitle =
           -- write the HTML. Use the cssvars, vars and additional writer options.
           cpContent <- lift $ writeHtml
                 opts'{ writerVariables =
-                      Context (M.fromList [
+                      Context (OM.fromList [
                         ("coverpage", toVal' "true"),
                         ("pagetitle", toVal $
                           escapeStringForXML plainTitle),
@@ -795,21 +797,21 @@ createChapterEntries :: PandocMonad m =>
                             WriterOptions
                             -> Context Text
                             -> (Bool -> Context Text)
-                            -> (WriterOptions -> Pandoc -> StateT EPUBState m B8.ByteString)
+                            -> (WriterOptions -> Pandoc -> m B8.ByteString)
                             -> [Chunk]
                             -> StateT EPUBState m [Entry]
 createChapterEntries opts' vars cssvars writeHtml chapters = do
   -- Create an entry from the chapter with the provided number.
   -- chapToEntry :: Int -> Chapter -> StateT EPUBState m Entry
   let chapToEntry num chunk =
-        mkEntry ("text/" ++ chunkPath chunk) =<<
+        mkEntry ("text/" ++ chunkPath chunk) =<< lift (
         -- Combine all provided options
         writeHtml opts'{ writerVariables =
-                            Context (M.fromList
+                            Context (OM.fromList
                                      [("body-type", toVal' bodyType),
                                       ("pagetitle", toVal' $
                                            showChapter num)])
-                            <> cssvars True <> vars } pdoc
+                            <> cssvars True <> vars } pdoc)
          where bs = chunkContents chunk
                meta' = setMeta "title" (fromList
                          (walk removeNote
@@ -859,7 +861,7 @@ createTocEntry opts meta metadata plainTitle (Node _ secs) = do
           let secnum' = case secNumber secinfo of
                           Just t -> t <> " "
                           Nothing -> ""
-          let title' = secnum' <> stringify (secTitle secinfo)
+          let title' = secnum' <> stringifyInlines (secTitle secinfo)
           return $ Just $ unode "navPoint" !
                    [("id", "navPoint-" <> tshow n)] $
                       [ unode "navLabel" $ unode "text" title'
@@ -869,7 +871,7 @@ createTocEntry opts meta metadata plainTitle (Node _ secs) = do
 
   let tpNode = unode "navPoint" !  [("id", "navPoint-0")] $
                   [ unode "navLabel" $ unode "text"
-                     (stringify $ docTitle' meta)
+                     (stringifyInlines $ docTitle' meta)
                   , unode "content" ! [("src", "text/title_page.xhtml")]
                   $ () ]
 
@@ -913,8 +915,7 @@ createNavEntry  :: PandocMonad m
                 -> StateT EPUBState m Entry
 createNavEntry opts meta metadata
                vars cssvars writeHtml tocTitle version (Node _ secs) = do
-  let mkItem :: Tree SecInfo -> State Int (Maybe Element)
-      mkItem (Node secinfo subsecs)
+  let mkItem (Node secinfo subsecs)
         | secLevel secinfo > writerTOCDepth opts = return Nothing
         | otherwise = do
           n <- get
@@ -928,16 +929,22 @@ createNavEntry opts meta metadata
           -- can't have <a> elements inside generated links...
           let clean (Link _ ils _) = Span ("", [], []) ils
               clean (Note _)       = Str ""
+              -- image paths are relative to text/, but nav.xhtml
+              -- is one level up:
+              clean (Image attr ils (src, tit))
+                | Just src' <- T.stripPrefix "../" src
+                = Image attr ils (src', tit)
               clean x              = x
-          let titRendered = case P.runPure
-                                  (writeHtmlStringForEPUB version
-                                    opts{ writerTemplate = Nothing }
-                                    (Pandoc nullMeta
-                                      [Plain $ walk clean title'])) of
-                                  Left _  -> stringify title'
-                                  Right x -> x
+          -- render in the host monad, so that a translation table
+          -- loaded for one title is reused for the others:
+          titRendered <- lift $ catchError
+                           (writeHtmlStringForEPUB version
+                              opts{ writerTemplate = Nothing }
+                              (Pandoc nullMeta
+                                [Plain $ walk clean title']))
+                           (\_ -> return $ stringifyInlines title')
           let titElements = either (const []) id $
-                                  parseXMLContents (TL.fromStrict titRendered)
+                                  parseXMLContents titRendered
 
           return $ Just $ unode "li" !
                    [("id", "toc-li-" <> tshow n)] $
@@ -949,7 +956,7 @@ createNavEntry opts meta metadata
                            (_:_) -> [unode "ol" ! [("class","toc")] $ subs]
 
   let navtag = if version == EPUB3 then "nav" else "div"
-  let tocBlocks = evalState (catMaybes <$> mapM mkItem secs) 1
+  tocBlocks <- lift $ evalStateT (catMaybes <$> mapM mkItem secs) (1 :: Int)
   let navBlocks = [RawBlock (Format "html")
                   $ showElement $ -- prettyprinting introduces bad spaces
                    unode navtag ! ([("epub:type","toc") | version == EPUB3] ++
@@ -984,7 +991,7 @@ createNavEntry opts meta metadata
                     [ unode "ol" landmarkItems ]
                   | not (null landmarkItems)]
   navData <- lift $ writeHtml opts{ writerVariables =
-                     Context (M.fromList [("navpage", toVal' "true")
+                     Context (OM.fromList [("navpage", toVal' "true")
                                          ,("body-type",  toVal' "frontmatter")
                                          ])
                      <> cssvars False <> vars }
@@ -1048,10 +1055,9 @@ metadataElement version md mbCoverImage currentTime =
         coverageNodes = maybe [] (dcTag' "coverage") $ epubCoverage md
         rightsNodes = maybe [] (dcTag' "rights") $ epubRights md
         coverImageNodes = maybe []
-            (\img -> [unode "meta" !  [(metaprop,"cover"),
-                                       ("content",toId img)] $ ()
-                        | version == EPUB2])
-            $ mbCoverImage
+            (\img -> [unode "meta" !  [("name","cover"),
+                                       ("content",toId img)] $ ()])
+            mbCoverImage
         modifiedNodes = [ unode "meta" ! [(metaprop, "dcterms:modified")] $
                showDateTimeISO8601 currentTime | version == EPUB3 ]
         belongsToCollectionNodes =
@@ -1141,11 +1147,18 @@ metadataElement version md mbCoverImage currentTime =
         schemeToOnix "ISBN-13"              = "15"
         schemeToOnix "Legal deposit number" = "17"
         schemeToOnix "URN"                  = "22"
-        schemeToOnix "OCLC"                 = "23"
+        schemeToOnix "OCLC number"          = "23"
+        schemeToOnix "Co-publisher’s ISBN-13" = "24"
         schemeToOnix "ISMN-13"              = "25"
         schemeToOnix "ISBN-A"               = "26"
-        schemeToOnix "JP"                   = "27"
-        schemeToOnix "OLCC"                 = "28"
+        schemeToOnix "JP e-code"            = "27"
+        schemeToOnix "OLCC number"          = "28"
+        schemeToOnix "JP Magazine ID"       = "29"
+        schemeToOnix "UPC-12+5"             = "30"
+        schemeToOnix "BNF Control number"   = "31"
+        schemeToOnix "ISSN-13"              = "34"
+        schemeToOnix "ARK"                  = "35"
+        schemeToOnix "Digital file internal version number" = "36"
         schemeToOnix _                      = "01"
 
 showDateTimeISO8601 :: UTCTime -> Text
@@ -1197,42 +1210,47 @@ getMediaNextNewName ext = do
   modify $ \st -> st { stMediaNextId = nextId + 1 }
   return $ "file" ++ show nextId ++ ext
 
-isHtmlFormat :: Format -> Bool
-isHtmlFormat (Format "html") = True
-isHtmlFormat (Format "html4") = True
-isHtmlFormat (Format "html5") = True
-isHtmlFormat _ = False
+isHtmlFormat :: EPUBVersion -> Format -> Bool
+isHtmlFormat _ (Format "html") = True
+isHtmlFormat _ (Format "html4") = True
+isHtmlFormat _ (Format "html5") = True
+isHtmlFormat _ (Format "epub") = True
+isHtmlFormat EPUB2 (Format "epub2") = True
+isHtmlFormat EPUB3 (Format "epub3") = True
+isHtmlFormat _ _ = False
 
 transformBlock  :: PandocMonad m
-                => Block
+                => EPUBVersion
+                -> Block
                 -> E m Block
-transformBlock (RawBlock fmt raw)
-  | isHtmlFormat fmt = do
+transformBlock version (RawBlock fmt raw)
+  | isHtmlFormat version fmt = do
   let tags = parseTags raw
   tags' <- mapM transformTag tags
   return $ RawBlock fmt (renderTags' tags')
-transformBlock b = return b
+transformBlock _ b = return b
 
 transformInline  :: PandocMonad m
-                 => WriterOptions
+                 => EPUBVersion
+                 -> WriterOptions
                  -> Inline
                  -> E m Inline
-transformInline _opts (Image attr@(_,_,kvs) lab (src,tit))
+transformInline _ _opts (Image attr@(_,_,kvs) lab (src,tit))
   | isNothing (lookup "external" kvs) = do
     newsrc <- modifyMediaRef $ T.unpack src
     return $ Image attr lab ("../" <> newsrc, tit)
-transformInline opts x@(Math t m)
-  | WebTeX url <- writerHTMLMathMethod opts = do
+transformInline _ opts x@(Math t m)
+  | WebTeX url <- writerMathMethod opts = do
     newsrc <- modifyMediaRef (T.unpack (url <> urlEncode m))
     let mathclass = if t == DisplayMath then "display" else "inline"
     return $ Span ("",["math",mathclass],[])
                 [Image nullAttr [x] ("../" <> newsrc, "")]
-transformInline _opts (RawInline fmt raw)
-  | isHtmlFormat fmt = do
+transformInline version _opts (RawInline fmt raw)
+  | isHtmlFormat version fmt = do
   let tags = parseTags raw
   tags' <- mapM transformTag tags
   return $ RawInline fmt (renderTags' tags')
-transformInline _ x = return x
+transformInline _ _ x = return x
 
 (!) :: (t -> Element) -> [(Text, Text)] -> t -> Element
 (!) f attrs n = add_attrs (map (\(k,v) -> Attr (unqual k) v) attrs) (f n)
@@ -1250,8 +1268,10 @@ showChapter = T.pack . printf "ch%03d.xhtml"
 
 -- Add identifiers to any headers without them.
 addIdentifiers :: WriterOptions -> [Block] -> [Block]
-addIdentifiers opts bs = evalState (mapM go bs) Set.empty
- where go (Header n (ident,classes,kvs) ils) = do
+addIdentifiers opts bs = evalState (mapM go bs) (Set.fromList (query getId bs))
+ where getId (Header _ (ident,_,_) _) = [ident]
+       getId _ = []
+       go (Header n (ident,classes,kvs) ils) = do
          ids <- get
          let ident' = if T.null ident
                          then uniqueIdent (writerExtensions opts) ils ids
@@ -1553,9 +1573,9 @@ docTitle' meta = maybe [] go $ lookupMeta "title" meta
         go (MetaBlocks [Para xs]) = xs
         go (MetaBlocks [Plain xs]) = xs
         go (MetaMap m) =
-              case M.lookup "type" m of
+              case MF.lookup "type" m of
                    Just x | stringify x == "main" ->
-                              maybe [] go $ M.lookup "text" m
+                              maybe [] go $ MF.lookup "text" m
                    _ -> []
         go (MetaList xs) = concatMap go xs
         go _ = []

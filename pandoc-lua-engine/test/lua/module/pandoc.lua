@@ -273,7 +273,7 @@ return {
     test('unsupported extension', function ()
       assert.error_matches(
         function () pandoc.read('foo', 'gfm+empty_paragraphs') end,
-        'The extension empty_paragraphs is not supported for gfm'
+        'The extension \'empty_paragraphs\' is not supported for gfm'
       )
     end),
     test('read with other indented code classes', function()
@@ -297,7 +297,7 @@ return {
     test('failing read', function ()
       assert.error_matches(
         function () pandoc.read('foo', 'nosuchreader') end,
-        'Unknown input format nosuchreader'
+        'Unknown input format \'nosuchreader\''
       )
     end),
     group 'read_env' {
@@ -364,21 +364,21 @@ return {
       test('unsupported extension', function ()
         assert.error_matches(
           function () pandoc.read('foo', 'gfm+empty_paragraphs') end,
-          'The extension empty_paragraphs is not supported for gfm'
+          'The extension \'empty_paragraphs\' is not supported for gfm'
         )
       end),
       test('unknown extension', function ()
         local format_spec = { format = 'markdown', extensions = {'nope'}}
         assert.error_matches(
           function () pandoc.read('x', format_spec) end,
-          'The extension nope is not supported for markdown'
+          'The extension \'nope\' is not supported for markdown'
         )
       end),
       test('fails on invalid extension', function ()
         local format_spec = { format = 'markdown', extensions = {'nope'}}
         assert.error_matches(
           function () pandoc.read('nu-uh', format_spec) end,
-          'The extension nope is not supported for markdown'
+          'The extension \'nope\' is not supported for markdown'
         )
       end),
     },
@@ -458,8 +458,50 @@ return {
       local format_spec = { format = 'plain', extensions = {'nope'}}
       assert.error_matches(
         function () pandoc.write(doc, format_spec) end,
-        'The extension nope is not supported for plain'
+        'The extension \'nope\' is not supported for plain'
       )
+    end),
+  },
+
+  group 'with_state' {
+    test('request_headers can be modified', function ()
+      local headers = {
+        {"Authorization", "Basic my-secret"}
+      }
+      pandoc.with_state({request_headers = headers}, function ()
+        assert.are_same(PANDOC_STATE.request_headers, headers)
+      end)
+    end),
+    test('resource_path can be modified', function ()
+      local paths = {'.', '/test/resource/path' }
+      pandoc.with_state({resource_path = paths}, function ()
+        assert.are_same(PANDOC_STATE.resource_path, paths)
+      end)
+    end),
+    test('user_data_dir can be modified', function ()
+      local opts = {user_data_dir = '/my/test/path'}
+      pandoc.with_state(opts, function ()
+        assert.are_equal(PANDOC_STATE.user_data_dir, '/my/test/path')
+      end)
+    end),
+    test('original value is restored afterwards', function ()
+      local orig_user_data_dir = PANDOC_STATE.user_data_dir
+      local opts = {user_data_dir = '/my/test/path'}
+      pandoc.with_state(opts, function () end)
+      assert.are_equal(PANDOC_STATE.user_data_dir, orig_user_data_dir)
+    end),
+    test('unsupported options trigger an error', function ()
+      local orig_log = PANDOC_STATE.log
+      local opts = {log = 'nonsense'}
+      assert.error_matches(
+        function ()
+          pandoc.with_state(opts, function ()
+            assert.are_same(PANDOC_STATE.log, orig_log)
+          end)
+        end,
+        "Unknown or unsupported"
+      )
+      assert.are_same(PANDOC_STATE.log, orig_log)
     end),
   },
 

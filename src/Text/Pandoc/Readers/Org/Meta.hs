@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 {-# LANGUAGE FlexibleContexts  #-}
 {-# LANGUAGE LambdaCase        #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -29,12 +30,14 @@ import Text.Pandoc.Definition
 import Text.Pandoc.Shared (blocksToInlines, safeRead)
 import Text.Pandoc.URI (urlEncode)
 
-import Control.Monad (mzero, void)
+import Control.Monad ((<$!>), mzero, void)
+import Data.Char (isAlphaNum, isDigit)
 import Data.List (intercalate, intersperse)
 import Data.Map (Map)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Map as Map
+import qualified Text.Pandoc.MetaFields as MF
 import qualified Data.Set as Set
 import qualified Data.Text as T
 
@@ -51,7 +54,7 @@ metaExport = do
 removeMeta :: Text -> Meta -> Meta
 removeMeta key meta' =
   let metaMap = unMeta meta'
-  in Meta $ Map.delete key metaMap
+  in Meta $ MF.delete key metaMap
 
 -- | Parse and handle a single line containing meta information
 -- The order, in which blocks are tried, makes sure that we're not looking at
@@ -61,13 +64,13 @@ metaLine = try $ mempty <$ metaLineStart <* keywordLine
 
 keywordLine :: PandocMonad m => OrgParser m ()
 keywordLine = try $ do
-  key   <- T.toLower <$> metaKey
+  key   <- metaKey
   case Map.lookup key keywordHandlers of
     Nothing -> fail $ "Unknown keyword: " ++ T.unpack key
     Just hd -> hd
 
 metaKey :: Monad m => OrgParser m Text
-metaKey = T.toLower <$> many1Char (noneOf ": \n\r")
+metaKey = T.toLower <$> takeWhile1P (`notElem` (": \n\r" :: [Char]))
                     <*  char ':'
                     <*  skipSpaces
 
@@ -175,7 +178,9 @@ metaExportSnippet format = pure . B.rawInline format <$> anyLine
 -- | Parse a link type definition (like @wp https://en.wikipedia.org/wiki/@).
 addLinkFormatter :: Monad m => OrgParser m ()
 addLinkFormatter = try $ do
-  linkType <- T.cons <$> letter <*> manyChar (alphaNum <|> oneOf "-_") <* skipSpaces
+  linkType <- T.cons <$> letter
+              <*> takeWhileP (\c -> isAlphaNum c || c == '-' || c == '_')
+              <* skipSpaces
   formatter <- parseFormat
   updateState $ \s ->
     let fs = orgStateLinkFormatters s
@@ -234,7 +239,7 @@ emphChars = do
 lineOfInlines :: PandocMonad m => OrgParser m (F Inlines)
 lineOfInlines = do
   updateLastPreCharPos
-  trimInlinesF . mconcat <$> manyTill inline newline
+  trimInlinesF . mconcat <$!> manyTill inline newline
 
 -- | Parses ToDo sequences / keywords like @TODO DOING | DONE@.
 todoSequence :: Monad m => OrgParser m TodoSequence
@@ -253,7 +258,7 @@ todoSequence = try $ do
  where
    todoKeyword :: Monad m => OrgParser m Text
    todoKeyword = do
-     keyword <- many1Char nonspaceChar
+     keyword <- takeWhile1P (\c -> c /= ' ' && c /= '\t' && c /= '\n' && c /= '\r')
      let cleanKeyword = T.takeWhile (/= '(') keyword
      skipSpaces
      return cleanKeyword
@@ -278,14 +283,15 @@ todoSequence = try $ do
 
 macroDefinition :: Monad m => OrgParser m (Text, [Text] -> Text)
 macroDefinition = try $ do
-  macroName <- many1Char nonspaceChar <* skipSpaces
+  macroName <- takeWhile1P (\c -> c /= ' ' && c /= '\t' && c /= '\n' && c /= '\r')
+                <* skipSpaces
   firstPart <- expansionPart
   (elemOrder, parts) <- unzip <$> many ((,) <$> placeholder <*> expansionPart)
   let expander = mconcat . alternate (firstPart:parts) . reorder elemOrder
   return (macroName, expander)
  where
   placeholder :: Monad m => OrgParser m Int
-  placeholder = try . fmap (fromMaybe 1 . safeRead) $ char '$' *> many1Char digit
+  placeholder = try . fmap (fromMaybe 1 . safeRead) $ char '$' *> takeWhile1P isDigit
 
   expansionPart :: Monad m => OrgParser m Text
   expansionPart = try $ manyChar (notFollowedBy placeholder *> noneOf "\n\r")

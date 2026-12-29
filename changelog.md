@@ -1,5 +1,3939 @@
 # Revision history for pandoc
 
+## pandoc 3.15 (2026-12-16)
+
+  * Use latest pandoc-types, which uses an ordered map for metadata (#7891).
+    This allows metadata fields to retain the order specified by the user.
+    Previously, pandoc would put fields in alphabetical order
+    rather than preserving the order of metadata fields in the
+    source document.
+
+    The JSON reader and JSON filters use pandoc-types' new `decodePandoc`,
+    which preserves the order of metadata fields.
+
+    YAML metadata (metadata blocks, `--metadata-file`, references) is also
+    read into a type whose mappings keep the order of the input; scalars are
+    converted as before.
+
+    Lua filters preserve the order (via pandoc-lua-marshal).
+
+    Defaults files (both yaml and JSON) also now preserve the order of metadata
+    fields. Some small and good side-effects of this change: duplicate keys in
+    a JSON defaults file are now errors, trailing comma is accepted, and
+    errors are reported in yamlet's format.
+
+    Template contexts now keep metadata fields in order, so the
+    YAML metadata block and MMD title block in Markdown output,
+    and meta-json, follow the order of the source document rather
+    than sorting fields alphabetically.
+
+    Lua: in order to preserve the order of template context fields, we now use
+    `pushOrderedMap` and `peekOrderedMap` from pandoc-lua-marshal for Context
+    values.
+
+  * Support `PANDOC_USER_DATA_DIR` to set the default user data directory
+    (#12046, Kolen Cheung). If `PANDOC_USER_DATA_DIR` is set, its
+    value is used as the default user data directory instead of
+    the XDG or legacy one. If it is set to the empty string, no
+    user data directory is used. `--data-dir` still takes
+    precedence.
+
+  * Empty data directories are no longer searched for defaults files, so that
+    `-d foo` does not pick up `./defaults/foo.yaml` (#12046, Kolen Cheung).
+
+  * Fix `--epub-cover-image` with `--sandbox` (#12088). The
+    command line option handler was setting the variable directly
+    instead of setting `optEpubCoverImage`.
+
+  * Use `optCitationAbbreviations` in handling `--citation-abbreviations`...
+    instead of setting the metadata field directly.
+
+  * Use `optTitlePrefix` in handling `--title-prefix`...
+    instead of setting the variable directly.
+
+  * Sandbox: use the outer clock (Jeff Lockhart). Get the current time
+    (honoring `SOURCE_DATE_EPOCH`) and time zone and put them in pure
+    state, where the sandboxed readers can access them.
+
+  * HTML reader:
+
+    + Support zero rowspans (Lu Jing).
+    + Evaluate tags as they are parsed (José Lorenzo Rodríguez).
+    + Don't copy the rest of the input for each raw HTML tag (#12218,
+      José Lorenzo Rodríguez).
+
+  * RTF reader:
+
+    + Avoid infinite loop on cyclic `\sbasedon` chains (#12121).
+
+  * Markdown reader:
+
+    + Specialize the Markdown reader to PandocIO (José Lorenzo Rodríguez).
+    + Skip block parsers that cannot match (José Lorenzo Rodríguez).
+    + Fix quadratic parsing of void HTML elements in strict markdown.
+    `htmlInBalanced` now fails immediately on void elements.
+    + Use HTML's implicit closing rules for HTML blocks. This avoids
+      quadratic behavior on some malformed HTML. This changes the
+      output for some invalid HTML: for example,
+      `<p><div>x</div></p>` is no longer treated as a single raw block.
+    + Parse link labels and URLs in runs (José Lorenzo Rodríguez).
+    + Check the next character before trying parsers (José Lorenzo Rodríguez).
+    + Don't rescan for elements known to be unclosed (#12216, José Lorenzo Rodríguez).
+
+  * CommonMark reader:
+
+    + Specialize commonmark-hs to the reader's types (José Lorenzo Rodríguez).
+
+  * LaTeX reader:
+
+    + Accept cleveref's optional argument to `\label` (Jeff Lockhart).
+    + Skip plain TeX font declarations (Jeff Lockhart).
+    + Accept a control sequence as the stream of `\write` (Jeff Lockhart).
+    + Allow empty values and entries in key-value options (Jeff Lockhart).
+    + Skip `\newcolumntype` and tcolorbox definitions in the body
+      (Jeff Lockhart).
+    + Accept extra braces around a `\newcommand` name (Jeff Lockhart).
+    + Ignore definitions of active characters (Jeff Lockhart).
+    + Accept signs and spaces before a dimension (Jeff Lockhart).
+    + Allow `\and` in `\address` (Jeff Lockhart).
+    + Support apacite's `\cite<prefix>[suffix]{key}` (Jeff Lockhart).
+    + Allow a newline before command arguments.
+    + Allow `\markboth` and `\markright` in inline contexts (Jeff Lockhart).
+    + Allow `&` and `%` in URLs in table cells (Jeff Lockhart).
+    + Support `\path` fromthe url package (Jeff Lockhart).
+    + Support xltabular (Jeff Lockhart).
+    + Allow `@{}`, `!{}`, `>{}` and `<{}` in `\multicolumn` specs
+      (Jeff Lockhart).
+    + Read longtable head and foot sections (Jeff Lockhart).
+    + Don't fail on `\global` before a non-definition (Jeff Lockhart).
+    + Handle nested raw environments of the same name (Jeff Lockhart).
+    + Keep braces that enclose only part of a key's value (Jeff Lockhart).
+    + Drop `\end{name}` of an environment defined as a macro (Jeff Lockhart).
+    + Allow a line break before the name in `\def` (Jeff Lockhart).
+    + Accept a length register as the amount of a skip (Jeff Lockhart).
+    + Skip `\titleformat*` and `\titleformat`'s last argument (Jeff Lockhart).
+    + Parse `\strut` as an inline command (Jeff Lockhart).
+    + Read `\algnewcommand` and `\algrenewcommand` as definitions
+      (Jeff Lockhart).
+    + Support `\csname` ... `\endcsname` (Jeff Lockhart).
+    + Read tokens after a macro name in braces as LaTeX does (Jeff Lockhart).
+    + Allow block content in `\address`, `\hbox` and `\mbox` (Jeff Lockhart).
+    + Support spaces and control sequences in `\def` delimiters (Jeff
+      Lockhart).
+    + Allow block content in `\caption` (Jeff Lockhart).
+    + Don't read a group after `\noindent` as an argument (Jeff Lockhart).
+    + Close groups left open at `\end{document}` (Jeff Lockhart).
+    + Accept `true` before the unit of a dimension (Jeff Lockhart).
+    + Allow block content in `\centerline` (Jeff Lockhart).
+    + Accept any character but a comma, space or brace in a cite key
+      (Jeff Lockhart).
+    + Allow rules and block content in `\vbox` (Jeff Lockhart).
+    + Don't expand the result of \csname after `\expandafter` (Jeff Lockhart).
+    + Match delimited macro arguments as TeX does (Jeff Lockhart).
+    + Allow block content in `\date` (Jeff Lockhart).
+    + Allow block content in text font commands (Jeff Lockhart).
+    + Allow `\and` between author blocks (Jeff Lockhart).
+    + Expand a macro right after `$` in math mode (Jeff Lockhart).
+    + End an environment that is not a macro when `\endname` is defined
+      (Jeff Lockhart). `\endname` now replaces `\end{name}` only when
+      `\name` is a macro too, that is, when the environment is
+      defined by macros, and `\end{name}` is otherwise kept.
+    + Parse `\rule` and `\centerline` in inline contexts (Jeff Lockhart).
+    + Keep `\begingroup` and `\endgroup` paired (Jeff Lockhart).
+    + Read `\institute` as metadata (Jeff Lockhart).
+    + Keep the contents of graphicx and adjustbox boxes (Jeff Lockhart).
+    + Keep `\bgroup` and `\egroup` paired (#12146). `\bgroup` and
+      `\egroup` are now treated like `\begingroup` and
+      `\endgroup`: they are not skipped as unknown commands, and
+      a `\bgroup` is only parsed as a block-level group if a
+      matching `\egroup` or `\endgroup` follows.
+    + Specialize to PandocIO and avoid ReaderT (José Lorenzo Rodríguez).
+    + Fix `\newtheorem*` numbering (#12212, Xingyu Zhong).
+
+  * RST reader:
+
+    + Resolve nested includes relative to the included file (#12087).
+
+  * Org reader:
+
+    + Resolve nested includes relative to the included file (#12087).
+
+  * Docx reader:
+
+    + Fix regression on tables with fewer columns in first row
+      (#12166). A regression in 3.13 caused table columns not
+      represented in the first row to be dropped entirely.
+    + Parse `document.xml` only once (José Lorenzo Rodríguez).
+      `archiveToTextWidth` parsed the entire main document part
+      just to read the page size and margins from the final
+      `w:sectPr`, and `archiveToDocument` then parsed the same part
+      again to build the body. We now parse the main document part
+      once in `archiveToDocxWithWarnings` and
+      derive both the body and the text width from that element.
+      A side effect: the text width is now read from the main
+      document part as given in `_rels/.rels` rather than always
+      from `word/document.xml`. Previously, a document whose main
+      part had a different name would silently fall back to the
+      default width.
+    + Don't drop contents of `w:dir`, `w:bdo`, `w:ruby` (#12157).
+      `w:dir` and `w:bdo` are now parsed as a Span with a `dir` attribute.
+      `w:ruby` is rendered as base text followed by the annotation
+      in parentheses, as the HTML reader does.
+    + Report SkippedContent for dropped elements with text (#12157).
+    + Make style fields strict (José Lorenzo Rodríguez).
+    + Keep track of used anchor identifiers (José Lorenzo Rodríguez). Checking whether
+      an identifier was already used searched all the values of
+      the anchor map, and each header rebuilt a set from them, which is
+      quadratic in the number of bookmarks and headers.
+
+  * ODT reader:
+
+    + Preserve spaces in inline code and code blocks (#12225).
+
+  * MediaWiki reader:
+
+    + Don't fail on `=` in table cell content (#12191).
+    + Don't crash on HTML comment after table start (#12189).
+    + Allow blank line after table caption (#12194).
+    + Handle template at start of table row (#12193).
+
+  * RTF reader:
+
+    + Honor legacy bullet list type (#12119, Lu Jing). Prefer the
+      list type declared by a legacy `\pn` destination over a
+      generic list table entry, matching writers that pair an
+      ordered listtable with pnlvlblt for an individual paragraph.
+
+  * Man reader:
+
+    + Handle table with no terminating `.TE`.
+    + Turn blank lines into blank table rows as man does.
+    + Return an empty table as fallback for a table with no
+     rows, instead of "TABLE".
+
+  * Roff reader:
+
+    + Substitute macro arguments in control lines.
+    + Support `\$*`, `\$@`, and `\$0` in macro bodies.
+      Previously these were rendered literally.
+    + Keep backslashes in simple table cells.
+    + Lex table cells using the current lexer state. Previously table
+      cells were lexed with a default state, so user-defined
+      strings and macros were not available in them.
+    + Fix pairing of `.el` with `.ie`.
+    + Detect recursive `.so` includes.
+    + Do not fail on `.ds`/`.de` without arguments.
+    + Support numeric font positions (\f1 to \f4).
+    + Handle more conditional expressions. Support `!` (negation), `0`,
+      `d name` (is a string or macro defined?), and
+      `\n(.g` (true, since we emulate groff).
+    + Require `T}` to be at the start of a line.
+    + Allow punctuation in macro names.
+    + Take the value of `.ds` verbatim from the rest of the line.
+    + Fix warning message for skipped `\n` escapes. They were
+      reported as `\m`.
+    + Merge adjacent strings in lexer. Each space was a separate
+      RoffStr, and the Man reader merged them pairwise, which is
+      quadratic on long lines. Now adjacent strings are merged
+      once, in the lexer. (On a line of 32,000 words this reduces
+      conversion time by about 40%.)
+    + Avoid String when lexing table cells.
+
+  * Man reader:
+
+    + Ignore `.br` in code blocks. Previously it added two blank lines.
+    + Use the URL as link text for `.UR`/`.MT` without text.
+      This matches groff, which displays the URL or address in this case.
+      Previously an empty link was produced.
+    + Support `.SB`, `.SM`, and `.MR`.
+    + Be more careful about ordered list markers in `.IP`.
+      A single letter or roman numeral without a delimiter (e.g.
+    `.IP a`) is now treated as a definition list term rather than
+      an ordered list marker. And the whole tag must be a list
+      marker, so that `.IP 3.14` is no longer treated as item 3.
+    + Improve rendering of `.OP`. The option name is bold and the
+      arguments italic, and there are no spaces inside the
+      brackets, as with groff.
+    + Pass lexer state between input files. Strings and macros
+      defined in one input file are now available in subsequent ones.
+    + Handle col/rowspans and rules in tables.
+    + Avoid parsing table cells twice when not needed.
+      Table cells containing blank lines or tables cannot be
+      parsed as plain, so we parse them directly as blocks.
+
+  * Man writer:
+
+    + Fix bullet list items not starting with a paragraph.
+    + Keep headings bold after font changes.
+    + Use `.br` for line breaks. We used `.PD 0`, `.P`, `.PD`,
+      which starts a new paragraph. This ended any indented
+      paragraph, so after a line break in a list item, the rest of
+      the item was not indented.
+    + Align continuation blocks in ordered list items.
+    + Render links in headings and definition list items as plain text.
+      A link is rendered using `.UR`/`.UE` (or `.MT`/`.ME`) on
+      separate lines, but `.SH` and `.SS` and `.IP` take their argument
+      from a single line. So a heading like `# See <http://x.org>
+      now` was cut off after "See", and the URL and the rest of
+      the heading appeared in the body. We now replace links in
+      headings with their link text. For the same reason, images
+      are replaced by their alt text, line breaks by spaces, and
+      display math by inline math.
+    + Fix collapsing of consecutive blank lines in highlighted code.
+    + Avoid vertical space at the start of table cells.
+      Now paragraphs in table cells are rendered without `.PP`,
+      and separated by `.sp`. When a cell starts with some other
+      kind of block, such as a list or code block (which use
+      `.IP`), the cell is wrapped in `.PD 0`/`.PD` to suppress the
+      space before it. A side effect is that list items in such
+      cells are not separated by blank lines, and neither are table
+      rows whose cells start with code blocks.
+    + Escape `T}` at the start of a line.
+    + Support row and column spans in tables.
+    + All table header rows now go above the rule that separates the
+      header from the body.  (Previously only the first did.)
+    + Make table header cells bold.
+
+  * Mdoc reader:
+
+    + Avoid crash if document ends with synopsis (#12199).
+    + Allow arguments to `.Os` (Laksh Agarwal).
+    + Support `.Xo/.Xc` outside the head of an `.It` (Laksh Agarwal).
+    + Skip the input of `.ig` (Laksh Agarwal).
+    + Handle a line continuation between macro arguments (Laksh Agarwal).
+
+  * Ms writer:
+
+    + Fix bullet list items not starting with a paragraph.
+    + Escape `T}` at the start of a line.
+    + Render links in definition list terms as plain text.
+    + Output adjacent footnotes in the right order.
+    + Fix footnotes in definition list terms.
+    + Fix TOC entries and PDF bookmarks for headings with links or notes.
+    + Move table layout code from Man writer to Text.Pandoc.Writers.Roff.
+    + Make table header cells bold.
+    + Support row and column spans in tables.
+    + Use `\f[CR]` instead of deprecated `\f[C]`. This avoids a
+      warning from groff.
+
+  * OPML writer:
+
+    + Ensure that metadata are XML escaped in template (#12201).
+      Note: this does prevent you from including raw XML in metadata, though you
+      can still pass this through with `--variable`.
+
+  * LaTeX writer:
+
+    + Regularize math environments. E.g. `\begin{equation}` in
+      Math. Render these on a new line but trim any space before.
+
+  * Markdown writer:
+
+    + Add newline to inline math ending with comment (#12082).
+    + Use escape-aware final comment finder.
+    + Handle `\\%` in detecting ends-with-comment in math (#12082).
+    + Escape all `~`s if `strikethrough` or `subscript` are enabled.
+
+  * HTML writer:
+
+    + Skip escaping when there is nothing to escape (José Lorenzo Rodríguez).
+    + Specialize to PandocIO (#12229, José Lorenzo Rodríguez).
+    + Build fewer Doc pieces when wrapping (José Lorenzo Rodríguez).
+    + Build the layout as it is rendered (José Lorenzo Rodríguez).
+    + Split text into words in one pass (José Lorenzo Rodríguez).
+
+  * ChunkedHTML writer:
+
+    + Apply `--id-prefix` to cross-chunk links (#12200).
+
+  * Docx writer:
+
+    + Warn on unclosed comments (#12223). That is, `comment-start`
+      without matching `comment-end`.
+
+  * Powerpoint writer:
+
+    + Ensure list markers stay in regular font, even when followed by code
+      (#12231). Works around a powerpoint quirk by adding a
+      zero-width space.
+    + Hide slides whose heading has class `hidden` (#12238).
+
+  * Commonmark writer:
+
+    + Fix 3.9 regression with line breaks in headers (#12160).
+
+  * Typst writer:
+
+    + Tell user when citation prefix is skipped (#12140). Note
+      that the message will appear only if `--verbose` is used.
+
+  * BBCode writer:
+
+    + Preserve blank lines in line blocks (#11401, Lu Jing).
+
+  * All writers: specialize to PandocIO (José Lorenzo Rodríguez).
+
+  * Text.Pandoc.Shared:
+
+    + `trimMath`: don't trim past a newline at start or end (#12082).
+    + `trimMath`: don't allow more than one newline at begin/end (#12082).
+    + `compactifyTable`: check only lists inside tables. This fixes the
+      as needed after a pandoc-types added Walkable instance for
+      Inlines and Blocks.
+
+  * Text.Pandoc.Class:
+
+    + Export `withPaths` (#12087).
+    + PandocIO: write out the Monad instances with `oneShot` (José Lorenzo Rodríguez).
+      This lets GHC eta-expand code over PandocIO without building partial
+      applications, which matters for parsec parsers.
+
+  * Text.Pandoc.Sources:
+
+    + Make `uncons` and `takeWhileP` cheaper (José Lorenzo Rodríguez).
+
+  * Text.Pandoc.Parsing:
+
+    + Export `peekChar`. [API change] Moved from the Markdown reader.
+
+  * Text.Pandoc.Logging:
+
+    + Add NotRendered constructor to LogMessage. [API change]
+
+  * Text.Pandoc.ImageSize:
+
+    + Use floating point division for dpm -> dpi conversion (#12163).
+      Previously we used integer division, which led to significant loss of
+      precision.
+
+  * styles.html template:
+
+    + Relocate @media print section (#12167). In 3.14, the @media print
+      rules got moved outside of the conditional on document-css,
+      so that this section got included even when `--css` was used.
+      This was a regression. Moved the section back inside the
+      conditional (but still after the rules it needs to override).
+
+  * ms template:
+
+    + Avoid groff hang on footnotes in nroff mode. With groff
+      1.24.2, rendering a document with a footnote to a terminal
+      (e.g. `groff -ms -Tutf8`) loops forever, producing pages
+      without end, when the bottom margin is a whole number of
+      lines plus half a line; our default `FM` of 1.25i is 7.5
+      lines on a terminal. We now round `FM` down to a whole number
+      of lines in nroff mode. Output in troff mode (e.g. PDF) is
+      unchanged.
+    + Compute the footnote point size `FPS` as `\n[PS] - 2p`
+      rather than `\n[PS] - 2000`, which assumes that point sizes
+      are in scaled points, as they are for PostScript and PDF
+      output, and gave a negative size on terminals. The result
+      is the same for PostScript and PDF.
+
+  * Man template:
+
+    + Change to avoid swallowing trailing `.` after authors (#12183).
+      Previously the trailing . was swallowed when authors had email links,
+      because the line ended with `\c .` or `\c ;`. Now we always put a `\c`
+      before the punctuation. This can lead to `\c\c` in some cases,
+      but that is harmless.
+
+  * Text.Pandoc.XML.Light:
+
+    + Use fast-xml for XML parsing (#12243, José Lorenzo Rodríguez).
+      Replace the xml-conduit based parser in Text.Pandoc.XML.Light with
+      one built on fast-xml's SAX interface. Element and attribute names
+      are interned per namespace scope to keep memory use down.
+      Add `parseXMLElementFromBytes`, which parses a ByteString
+      directly and lets fast-xml detect the encoding. Readers and
+      writers that parse entries from zip archives (docx, pptx, xlsx,
+      odt, epub) now use it, so UTF-16 and ISO-8859-1 entries are read
+      correctly instead of raising an uncaught decoding error.
+    + Share repeated element and attribute names (José Lorenzo Rodríguez).
+    + Build attributes strictly (José Lorenzo Rodríguez).
+
+  * Text.Pandoc.URI:
+
+    + `uriPathToPath` resolves percent-encoding in file: URI paths
+      (#8785, Wei-Lun Li). This fixes both `downloadOrRead` and `readSource`.
+
+  * Makefile: Add `-O1` to cabal bench command
+
+  * Benchmarks:
+
+    + Run benchmarks in PandocIO rather than PandocPure. This is
+      the monad used by the pandoc executable, so the benchmarks
+      now measure the code that actually runs, including the
+      PandocIO specializations of the readers. Readers and writers
+      are obtained via `getReader` and `getWriter` at type PandocIO, so
+      that the SPECIALIZE rules fire. Verbosity is set to ERROR so
+      that warnings are not printed during benchmarking.
+    + Use default extensions for text readers. Previously text
+      readers were run with no extensions enabled (giving misleading
+      results on formats like gfm), while bytestring readers got
+      their default extensions.
+
+  * Update default.csl to lastest chicago-author-date.csl (#12085).
+
+  * Set a minimum old generation size of 64 MB for less frequent GCs
+    (José Lorenzo Rodríguez).
+
+  * Properly catch IO errors in pandoc-cli. Previously, we got an
+    ugly stack trace (on recent GHC versions).
+
+  * Error early with `chunkedhtml` if output directory is already present,
+    instead of doing all the parsing first.
+
+  * MANUAL.txt:
+
+    + Use `Special:MyLanguage` in MediaWiki links (Daniel Scherzer).
+    + Add an Environment variables section.
+
+  * `docs/custom-writers.md`: Explain how to use the Lua writer scaffolding
+    (marwan2585).
+
+  * Use new releases of typst, citeproc, texmath,
+    doctemplates, doclayout, commonmark, commonmark-extensions,
+    commonmark-pandoc, pandoc-lua-marshal, pandoc-types, ipynb,
+    skylighting-core, skylighting, skylighting-format-blaze-html.
+
+  * Allow tls 2.7, crypton 2.3.
+
+## pandoc 3.14 (2026-11-10)
+
+  * Support `PANDOC_DATA_DIRS` for data file lookup (#7922).
+    If `PANDOC_DATA_DIRS` is set, the (absolute) directories it lists are
+    searched, in order, for data files not found in the user data directory,
+    before falling back to the default data files.  This covers templates,
+    filters, defaults files, metadata files, CSL styles, and other data files.
+    If `PANDOC_DATA_DIRS` is set, print its value in `--version` output.
+
+  * Reset sourcepos when parsing footnotes and grid table cells (#12001,
+    extends fix for #11888). Otherwise, when one of these ends a
+    file, relative paths in it can be rebased against the next
+    file on the command line.
+
+  * LaTeX reader:
+
+    + Fix duplicated text after a control space at line end (#12051, Asuka).
+    + Handle pandoc's deferred footnotes (`\pandocfootnotemark{n}` and
+      `\pandocfootnotetext{n}{..}`) as produced by the LaTeX writer for
+      notes in tables, captions, etc.
+    + Ignore definitions of `\pandocbounded`, `\pandocfootnotemark`,
+      and `\pandocfootnotetext` (e.g. from pandoc's template), which
+      the reader handles directly. Previously these definitions were
+      expanded, producing garbage and losing content.
+    + Fix file-crossing bug in `rawLaTeXParser` (#12072).
+      The raw LaTeX parser didn't work properly when crossing
+      from one source file to another.
+
+  * Typst reader:
+
+    + Handle `columns: auto` in grid (#12061).
+
+  * HTML reader:
+
+    + Don't drop ordered lists and rules inside footnotes (#11852).
+      Previously an `<ol>` inside the body of a note was treated as the list of
+      notes, and its items were lost.  Similarly, an `<hr>` inside a note was
+      dropped.
+
+  * RST reader:
+
+    + Strip minimum indentation from indented blocks (#12071). Previously
+      the indentation of the first line was stripped, so lines with
+      less indentation lost all their leading whitespace. Now, as
+      in docutils, the minimum indentation is stripped and relative
+      indentation is preserved.
+    + Require descriptions in option list items (#12063).
+
+  * ODT reader:
+
+    + Support the `styles` extension (#12060).
+
+  * Docx reader:
+
+    + Merge adjacent styled code blocks (#9183, Caio Vinícius).
+      Without `+styles`, consecutive "Source Code" paragraphs are combined into
+      a single code block by `combineBlocks`. With `+styles`, each paragraph is
+      first wrapped in a `Div` carrying its `custom-style` attribute, so
+      the `CodeBlock` case no longer matched and every line became its
+      own `Div [CodeBlock]`.
+    + Don't drop contents of customXml element (#12050).
+    + Read all underline types (#11988, Patrick Creighton).
+    + Follow `w:numStyleLink` in abstract numberings (#9222, Caio Vinícius).
+
+  * Pptx reader:
+
+    + Don't add spaces between text runs (#12016, Nacho García).
+    + Read the shapes inside group shapes (#12017, Nacho García).
+    + Read equations and markup-compatibility blocks (#12025, Nacho Garcia).
+    + Read speaker notes (Nacho García, #12023). Each slide's notes are now read
+      into a `notes` div at the end of the slide's blocks, the form the pptx
+      writer turns into speaker notes, so pptx -> Markdown -> pptx keeps them.
+    + Read charts as tables (Nacho García, #12023). Previously, a chart was read
+      as a placeholder text. We now create a table from the chart's cached
+      data. The table is put in a `chart` Div whose `type` attribute holds
+      the chart type. The chart's title becomes the table captions.
+      The chart code is in Text.Pandoc.Readers.OOXML.Charts.
+    + Mark hidden slides with a `hidden` class on the header
+      (Nacho García, #12023).
+    + Handle merged table cells (Nacho García).
+    + Parse bold, italic, sub/superscript and hyperlinks (Nacho García). Text runs
+      were previously read as plain text, so their formatting and hyperlinks
+      were lost.
+    + Read inherited bullets, numbering and nested lists (#12042, Nacho García).
+    + Skip slide number placeholders (#12045, Nacho García).
+
+  * Xlsx reader:
+
+    + Resolve package-absolute relationship targets (#12013, Nacho García).
+    + Read inline strings and rich text as written (#12014, Nacho García).
+    + Look up a cell's font through its cell format (#12033, Nacho García).
+    + Read merged cells as spans (Nacho García).
+    + Render dates and times (Nacho García).
+    + Render numbers as Excel's General format (Nacho García, #12023).
+    + Read charts (#12043, Nacho García). Charts are now read as tables using
+      the cached data.
+
+  * Docx writer:
+
+    + Implement flip-flopping for emph (#11961). Emph within emph becomes upright.
+      This is important for correct formatting of titles in CSL, among other
+      things. LaTeX does this automatically, and in HTML we achieve it via CSS.
+
+  * EPUB writer:
+
+    + Fix `id` clash with added title header (#12003, Alain Lesage).
+    + Skip dates that cannot be normalized (#12002, Alain Lesage).
+
+  * Ipynb writer:
+
+    + Make ANSI escape stripping linear (#7744, Jeremy Levartovsky).
+
+  * Vimwiki reader:
+
+    + Support rejected todos (tyler000000).
+
+  * LaTeX writer:
+
+    + Fix hyperlinks for deferred footnotes (#11936). Notes in tables,
+      captions, and definition list terms are rendered as a mark
+      followed later by the note text. Previously we used
+      `\footnotemark{}` and `\footnotetext` with manual adjustments to
+      the footnote counter. But hyperref anchors each `\footnotetext` at
+      the destination of the most recent `\footnotemark`, so when there
+      were several such notes, all of the texts got the last mark's
+      anchor and the links for the other marks were broken. We now emit
+      `\pandocfootnotemark{n}` and `\pandocfootnotetext{n}{..}`, where
+      `n` is a unique id. These macros, defined in the default template
+      when the `deferred-notes` variable is set, save the footnote mark
+      and hyperref anchor at the mark and restore them at the text. This
+      removes the need for counter arithmetic, works when the footnote
+      counter is reset by chapter, and handles notes nested inside
+      deferred notes (whose texts are now emitted after the text
+      containing their marks). **Note:** Users of custom LaTeX
+      templates, or of LaTeX fragments produced without `--standalone`,
+      will need to include the definitions of `\pandocfootnotemark` and
+      `\pandocfootnotetext` from the default template.
+    + Allow repeated longtable captions (#4558, Václav Haisman). If a
+      table has a `repeat-caption` class, captions will be repeated on
+      each page of a longtable.
+
+  * HTML styles template:
+
+    + Add emph flip-flopping. So, emph within emph renders as upright, etc.
+    + Move `@print` rules to end (#12064), so they aren't overridden.
+
+  * Text.Pandoc.PDF:
+
+    + PDF via LaTeX: do at most 3 runs when only a TOC is present
+      (#12012, Alain Lesage).
+
+  * Text.Pandoc.Class:
+
+    + Export new functions `getDataDirs` and `getPandocDataDirs`. [API change]
+
+  * Text.Pandoc.Citeproc:
+
+    + `removeFinalPeriod` now acts across Link boundary.
+
+  * pandoc-lua-engine: raise lower bound for pandoc to 3.13 (#12066).
+
+  * Depend on texmath 0.13.3.5, commonmark 0.3.2, commonmark-extensions 0.2.8,
+    citeproc 0.14.2, typst 0.12.1, emojis 0.1.6, skylighting 0.15.0.1.
+
+  * New bounds for crypton in pandoc-lua-engine and pandoc.
+
+  * Makefile:
+
+    + Fix release-templates target so it pushes tags.
+    + Remove default CABALOPTS. These can be put in cabal.project.local.
+      This will ensure that the same options are used by HLS, so that rebuilds
+      aren't needed.
+    + `make check-cabal`: exit with error status on outdated deps.
+    + Reorganize `check-cabal`; add `check-sdist` target we can run separately.
+
+  * cabal.project: specify `+http` flag for all ghc versions.
+
+  * Minimize the test docx, odt, pptx files. This reduces the
+    size of the test files (and release tarball) by 1.79 MB.
+
+## pandoc 3.13 (2026-10-26)
+
+  * Report the location of errors in defaults files (#8759, Andrzej Rybczak).
+    An invalid value in a defaults file gave an error at the start of the
+    file, with no indication of the field. The error now names the option and
+    points at its value.
+
+  * Use yamlet for YAML parsing. Pandoc parsed YAML with the yaml
+    package, which depends on the C library libyaml. It now uses
+    yamlet, a pure Haskell YAML 1.2 parser. Values still go
+    through the existing aeson instances. Note these behavior changes:
+
+    + `yes`, `no`, `on`, `off`, `y` and `n` are strings,
+      not booleans, as in YAML 1.2.
+    + YAML errors now show the file, the line and the column, with the
+      offending line. In metadata blocks the line is the line in the
+      document.
+    + Duplicate keys in a mapping are an error. They were a warning.
+    + `.5`, `.inf` and `.nan` are numbers.
+
+  * Docx reader:
+
+    + Read `w:fldSimple` fields (#11944, Aslak Hellesøy).
+    + Keep grid columns that have no width (#11989, Patrick Creighton).
+      `w:w` is optional on `w:gridCol`, but `elemToTblGrid` skipped the grid
+      columns that had none. The table then had fewer columns than its rows had
+      cells, and the extra cells were dropped. Every grid column is now kept.
+      If any of them has no (readable) width, all columns get the default
+      width.
+    + Fix namespaces in notes and comments (#11991, Patrick Creighton).
+      The contents of footnotes, endnotes and comments were read with the
+      namespace prefixes declared in word/document.xml rather than in their own
+      parts.
+    + Records the indentation of each list level and track the open
+      list levels; an unnumbered paragraph whose left indentation
+      matches the text indentation of an open level is treated as a continuation
+      of that level's current item, rather than as a block quote (cf. #9197).
+    + Recover from fields with a missing instruction (#11943, enieuwy).
+      This fixes a bug that could lead to content being omitted.
+    + Fix regression (from 3.11) in parsing column widths (#11969).
+      The regression caused only the first column to get
+      assigned its alignment; every other column received default alignment.
+      In addition, in 3.11 alignment was taken from the header row if present;
+      this changed behavior from earlier versions, which took it from the first
+      body row. We revert to the earlier behavior, using the header row only if
+      there are no body rows. It's common for the header to have different
+      alignment than the rest.
+    + Keep tracked paragraph marks inside notes (#11971, Aslak Hellesøy).
+
+  * RST reader:
+
+    + Allow inline markup and bare links after `:`, `/`, `'`, `"`, `<`
+      (Wleeaf). Fixes a regression since 3.2.1; these characters could no
+      longer precede an inline markup start-string or a bare URI or email
+      address, although the reStructuredText spec allows them.
+      Also implement the rule that a start-character between an opening
+      character and its closing counterpart, as in `(*)` or `"*"`,
+      does not trigger inline markup.
+
+  * RTF reader:
+
+    + Fix tokenization bug (#11981). We were consuming certain
+      symbols after `\uNNNN` during tokenization. This led to an
+      *extra* character being consumed as the "fallback," so
+      letters went missing after encoded unicode characters.
+
+  * LaTeX reader:
+
+    + Detect macro expansion loops across `doMacros` calls (#11088).
+
+  * ODT reader:
+
+    + Fix start numbers with `text:continue-numbering` (#9595).
+
+  * Markdown writer:
+
+    + Write wide tables as grid tables instead of falling back to HTML
+      (#11945, Aslak Hellesøy).
+    + Don't drop notes in notes.
+    + Fix regression with code block language (#11987). We try to
+      identify which class is a language name and emit that as the gfm
+      style info string. If none of the classes match a
+      recognized language, before 3.10.1 we emitted the first
+      class; fater 3.10.1, we emit nothing. This commit reverts to
+      the pre-3.10.1 behavior.
+
+  * RST writer:
+
+    + Don't drop notes in notes.
+
+  * Haddock writer:
+
+    + Don't drop notes in notes.
+
+  * Docx writer:
+
+    + Fix multi-paragraph list items (#9197). Previously the docx
+      writer gave the second and subsequent paragraphs of a list
+      item numbering from a separate list with an invisible bullet.
+      This looked right, but semantically these paragraphs were
+      items of another list, which is what Word, screen readers,
+      and pandoc's own docx reader saw; the list was also split in
+      three. The writer now gives these paragraphs no numbering,
+      just an indentation that lines them up with the text of the
+      list item (as Word's "List Continue" styles do).
+
+  * LaTeX writer:
+
+    + Use braces around term containing `=` (#11954). This is needed for
+      the new LaTeX list code, which is triggered by using `pdfstandard`.
+
+  * PowerPoint writer:
+
+    + Add `clrMapOvr` to notes slides (#11935, Gaurav Vijay Jadhav).
+      This makes them importable by Keynote.
+    + Include `lang` in core document properties.
+
+  * DocBook, JATS, TEI writers:
+
+    + Apply `writerIdentifierPrefix` prefix consistently.
+
+  * Typst writer:
+
+    + Escape `...` and `-?` ligatures (#11979).
+    + Use `getLang` to determine lang and region.
+      Previously only the `lang` metadata field was consulted, so
+      `lang` could not be set properly using a variable.
+
+  * Text.Pandoc.Translations:
+
+    + `readTranslations` now takes the path of the file, for error
+       messages [API change].
+
+  * Text.Pandoc.Writers.Shared:
+
+    + Add `wrapColumns`, `renderWithTemplate` [API change].
+      These factor out code that was repeated in about 20 writers: computing the
+      line length from writerWrapText/writerColumns, and rendering the body with
+      or without the template.
+
+  * Text.Pandoc.Shared:
+
+    + Export `plainToPara` and `paraToPlain`. [API change]
+
+  * Text.Pandoc.PDF:
+
+    + Make `--presentational-hints` default for weasyprint.
+      This is necessary to get list attributes (start, ordered
+      list type, etc.) working properly (#11976).
+
+  * cabal.project:
+
+    + Use bundle C option for zlib by default.
+      This allows pandoc to be built without first installing the C library
+      zlib. Those who want to use the system zlib can still compile pandoc
+      that way by overriding this setting in cabal.project.local, or
+      just installing directly from Hackage.
+    + Default to `+http` on GHC >= 9.14 (previously done only in
+      CI), so local builds behave the same; `-f-http` still overrides it.
+    + Pass wasm link flags for `pandoc-cli` as `ghc-options`.
+      cabal only passes ld-options along when it finds an `ld` program on the
+      PATH.  In an environment without one (e.g. `nix shell` with just the
+      ghc-wasm-meta toolchain), the flags were silently dropped and linking
+      pandoc.wasm failed with undefined `setjmp` and clock symbols.
+      Use `-optl- ghc-options` instead, which GHC passes to its
+      linker regardless.
+
+  * Makefile:
+
+    + Add `release` target.
+    + Improve `make pandoc-templates` so it does the whole job.
+    + Use bash as `SHELL` (`check-cabal` uses `pushd`, `check-version-sync`
+      uses `==`).
+    + Fix `$(id -u)` in `debpkg`, which make expanded to empty.
+    - Fix missing `echo` in `validate-docx-golden-tests{,2}`.
+    - Ensure pandoc is built before rules that run it to produce files.
+    - Use `git ls-files` for `SOURCEFILES`, not the main branch's tree.
+    - Drop redundant `embed_data_files` flag in `quick-stack`.
+
+  * Use released citeproc 0.14.1.1, texmath 0.13.3.3,
+    gridtables 0.1.1.1 (#9085).
+
+  * MANUAL.txt:
+
+    + Clarify the effect of `raw_html` in commonmark formats (#8305).
+
+  * Bump bounds on crypton, crypton-x509-system, tasty-bench.
+
+  * Add `tools/circleci-build-release.sh`, `tools/github-build-release.sh`.
+
+## pandoc 3.12.1 (2026-10-07)
+
+  * New input and output format: `fodt` (#4010). This is ODF's
+    "flat" representation of a text document: a single XML file
+    instead of a zip package (ODT). It supports the same options
+    as `odt`, including `--reference-doc` (which should be a
+    zipped `odt`) and `--link-images`.
+
+  * Resolve keywords after loading a syntax definition (#11921, #11923).
+    This fixes a 3.12 regression in `--syntax-definition` that was due to a
+    change in skylighting. As the skylighting changelog indicates, users must
+    now apply `resolveKeywords` after parsing a syntax definition.
+
+  * With `--citeproc`, we no longer extract particles from given and
+    family names in structured CSL JSON or CSL YAML references (#11911).
+    Thus, for example, `family: de Gaulle` should not create a
+    non-dropping particle "de"; "de Gaulle" should be considered
+    the integral family name. This is a behavior change that
+    could affect some bibliography processing.
+
+  * Commonmark reader:
+
+    + Make task lists work in `commonmark_x`. Previously `task_lists`
+      would not work if `fancy_lists` was enabled, for any
+      `commonmark` variant.
+
+  * Markdown reader:
+
+    + Put `alert` after `tip`, etc. in classes (#11919). Some of
+      the writers (gfm, docbook, asciidoc, rst) check for the
+      admonition name as the first class, so the change putting
+      `alert` first broke the output. (Regression from 3.12.)
+    + Don't trim spaces in inline span. Previously we trimmed the
+      space in e.g. `[ test ]{.class}`. This behavior has no good rationale,
+      and it made it impossible to represent insertions and deletions properly.
+    + Make lookahead for setext header line more efficient.
+
+  * Docx reader:
+
+    + Keep bookmark when stripping caption label (#11918).
+      This allows us to preserve internal links to figures.
+    + Add map of table styles to the reader environment.
+    + Fix double strikethrough being dropped (Kyohei Takahashi).
+      `w:dstrike` was not parsed at all, so text marked with Word's double
+      strikethrough was read as plain text, with no indication that it had
+      been struck out. Treat it as Strikeout.
+    + Keep spaces at the edges of tracked changes in the span (#11904,
+      Raffaele Mancuso). This is important for tracking insertions/deletions.
+
+  * ODT reader:
+
+    + Don't crash on a table with no rows.
+    + Don't loop forever on cyclic style inheritance.
+    + Make `getStyleFamily` linear in the inheritance depth. A style
+      whose family had to be inherited took time exponential in the
+      chain length.
+    + Cap the number of spaces produced by `text:s`. `text:c` is
+      unbounded in ODF, so `<text:s text:c="200000000"/>` let an
+      832-byte document allocate until the OOM killer stepped in.
+    + Keep the set of used anchors in the reader state.
+    + Look up used anchors in a Set in `uniqueIdentFrom`.
+    + Keep the archive's media in a Map rather than an association list.
+    + Attach table captions wherever they occur. `post_process'` matched
+      a table followed by a caption only at the very head of the block list
+      and then stopped, so a caption was picked up only if its table was
+      the first block of the document; anywhere else the caption was dropped
+      and the internal marker Div leaked into the output. Walk
+      the whole document instead, so captions nested in sections,
+      cells and list items are found too. Accept the caption before
+      its table as well as after it.
+    + Don't add a bogus media entry for a missing image.
+    + Only treat font weights of 700 and up as bold. Every numeric
+      `fo:font-weight` from 100 to 900 was mapped to bold, so text
+      in a hairline or light weight was read as Strong.
+    + Read text wrapped in metadata elements and fields.
+      Content of an element the reader did not recognize was discarded along
+      with the element, which silently lost text: fields such as
+      `text:page-number`, `text:author-name` or `text:chapter`, the RDFa
+      wrapper `text:meta`, the bibliographic wrapper `text:meta-field`,
+      and ruby annotations.  Add matchers for those; for ruby, keep the base
+      text and drop the gloss, which pandoc cannot represent.
+    + Honour `table:number-{columns,rows}-repeated`. ODF abbreviates a
+      run of identical cells or rows with a repeat count.  The
+      reader ignored both counts, so a row of five cells written as three
+      elements came out three cells wide. Also count a cell
+      spanning several columns as occupying all of them when
+      working out the number of columns, rather than as one.
+    + Read rows wrapped in `table:table-row-group`. Rows need not be
+      immediate children of the table.
+    + Read blocks nested in list items, footnotes and cells. ODF allows
+      the same block-level content wherever it allows a paragraph,
+      but the reader spelled the list of block matchers out
+      separately at each site and each spelling was missing
+      something: a table in a list item was dropped, a list or
+      table in a footnote was dropped, and a heading or nested
+      table in a table cell was dropped. Keep a single list and
+      use it everywhere, so the sites cannot drift apart again.
+    + Read images embedded in `office:binary-data`.
+    + Read MathML embedded inline in `draw:object`. A flat OpenDocument file
+      cannot refer to a separate formula document, so
+      the MathML is a descendant of the draw:object instead.
+    + Add `readFODT` for flat OpenDocument input [API change].
+    + Fix formula lookup when the href has a trailing slash.
+    + Trim the alt text of an image.
+    + Look up the image mime type on the `draw:image` element instead of guessing
+      from magic bytes.
+
+  * RTF reader:
+
+    + Combine UTF-16 surrogate pairs (#11920).
+
+  * Typst reader:
+
+    + Do not emit mixed table column widths (#11898, Samuel Huang).
+      Previously we evenly split the remaining width, but generally
+      it looks better just to make every column `auto` if any column
+      is default width.
+    + Treat zero-width table fractions as unspecified (#11898, Samuel Huang).
+
+  * Org reader:
+
+    + Improve performance: use a jump table to find the end of plain text
+      runs, and dispatch on the next character in `inline`.
+
+  * Creole reader:
+
+    + Use jump tables to find the end of plain text runs.
+    + Use `takeWhile1P` in `str`.
+
+  * RST reader:
+
+    + Use `takeWhile1P` for raw field list items.
+
+  * Textile, Vimwiki, MediaWiki, Txt2Tags readers:
+
+    + Use jump tables to find the end of plain text runs.
+
+  * Roff readers:
+
+    + Use `takeWhile1P` for `regularText`.
+
+  * Mdoc reader:
+
+    + Use `takeWhile1P` in lexer.
+
+  * Docx writer:
+
+    + Use table style `id` in the `tblStyle` element (#11932).
+      Previously we used the table style `name`. This happened to work
+      for the default table style, but only because its name and id matched.
+      It failed for custom styles whose names did not match their ids.
+    + Put a heading's bookmark in its paragraph (Robert Szarka,
+      #11845, cf. #8825). The bookmark for a section's id
+      surrounded the whole section, at body level, so a screen
+      reader met it at the section's last line rather than at the
+      heading. Moreover, the docx reader looks for bookmarks only
+      inside paragraphs, so the ids did not round-trip.
+    + Improve highlighting of `marked` spans containing math (#11885,
+      Samuel Huang).
+
+  * OpenDocument writer:
+
+    + Use `literal` instead of `text . T.unpack`.
+    + Emit whitespace runs in one piece.
+    + Count styles and notes in O(1).
+    + Give nested notes distinct ids.
+    + Use valid column style names past column 26 (`AA`, `AB`, etc.).
+    + Apply the requested style to `Plain` blocks. `withParagraphStyle`
+      only wrapped `Para` in a paragraph with the requested
+      style; a `Plain` fell through to `blockToOpenDocument` and came
+      out with the default style.
+    + Render the abstract as blocks. The abstract was wrapped in a Div
+      with `custom-style` set to `Abstract`, but then handed to
+      `metaToContext`, which renders metadata fields with the inline writer.
+      The style was lost, as well as any block-level formatting.
+      Regression from 013351f602.
+    + Reuse identical automatic paragraph styles. Every blockquote,
+      every explicitly aligned table cell, and every direction-adjusted
+      style got a fresh `Pn` automatic style, even when an
+      identical one already existed.
+    + Look up cross-reference targets in a Map. Skip the collecting walk
+      altogether unless `xrefs_name` or `xrefs_number` is enabled, since
+      nothing reads the result otherwise and neither is on by default.
+      Elements with an empty identifier are no longer collected, so a link to
+      "#" can no longer resolve to a reference with an empty ref-name.
+    + Sort automatic text styles numerically rather than alphabetically
+      (`T9`, `T10`, ...).
+
+  * ODT writer:
+
+    + Always render `content.xml` with a template. `writeOpenDocument`
+      returns a bare body fragment when writerTemplate is
+      Nothing.  This is needed mainly for the `fodt` writer.
+    + Have `pandocToODT` return an Archive instead of a ByteString.
+      This lets an alternative entry point post-process the archive.
+    + Add `writeFODT` for flat OpenDocument output [API change].
+
+  * LaTeX writer:
+
+    + Allow alt text in figure to wrap (#11924).
+
+  * Commonmark writer:
+
+    + Fix escaping bug (#11927). A non-alphanumeric after an
+      escaped backslash would be omitted.
+
+  * Typst writer:
+
+    + Revert pandoc 3.12 change that omitted a blank line at the end
+      of a `block`. The blank line actually is semantically significant;
+      without it, styling of `par` will have no effect.
+    + Support `hanging-indent` and `entry-spacing` in CSL bibliography
+      entries (#11926). Instead of hard-coding the formatting in
+      the block, we use a show rule on `<refs>`, included
+      conditionally by the default template. Values will be set
+      for `csl-hanging-indent` and `csl-entry-spacing` based on
+      the CSL style, but these variables can be overridden on the
+      command line using `--variable`. It is also possible to
+      include a new show rule in header-includes, which will take
+      priority over the other.
+
+  * Markdown writer:
+
+    + Put `<..>` around link or image destinations containing
+      spaces (rca-umb).
+    + Escape list markers after a line break (#11863, Aslak Hellesøy).
+    + Don't use a multiline table for a header-only table (#11939).
+
+  * Text.Pandoc.XML:
+
+    + Make `escapeStringForXML` and `escapeNls` more efficient.
+    + Build XML tags with a single doclayout allocation rather than
+      several.
+
+  * Text.Pandoc.SelfContained:
+
+    + Fix regression in escaping of data URIs (#11942). A change
+      in 3.12 broke escaping of data URIs, so that `--embed-resources`
+      no longer worked properly.
+
+  * Text.Pandoc.Parsing:
+
+    + `mathDisplay`, `mathInline`: respect TeX groups and comments (#11887,
+      Erik Demaine). Prevent math delimiters inside TeX brace groups
+      and percent comments from prematurely closing an equation.
+
+  * Text.Pandoc.XML.Light:
+
+    + Build the root element from the event stream.
+      Instead of using xml-conduit's DOM parser and then converting
+      the result back to our Element type, just reuse
+      `parseXMLContentsWithEntities`, which folds the event stream
+      directly into our types. This speeds up every XML-based reader.
+      Behavior change: Attributes now preserve document order instead of
+      being sorted alphabetically, as was already the case for
+      `parseXMLContentsWithEntities`.
+
+  * Bump version of reveal.js to 6. Version 6 is required for the
+    changes in plugin locations incorporated in pandoc 3.12.
+
+  * `reference.docx`: don't make Table style `semiHidden` (#11931).
+    This allows it to appear in the table styles gallery.
+
+  * Benchmark improvements:
+
+    + Include the benchmark sample in the benchmark directory, to ensure
+      that it doesn't change between releases. Include images too.
+    + Change the benchmark sample to a mix of markup-heavy and prose-heavy
+      text, including tables.
+
+  * Use latest citeproc, texmath.
+
+## pandoc 3.12 (2026-09-27)
+
+  * Markdown reader:
+
+    + Make alert keywords case-insensitive (#11836, Hendrik Erz).
+      In addition, the class `alert` is now added to the produced
+      Divs.
+    + Fix stream position handling in `base64DataURI`.
+    + Cheaply reject `bareURL` before trying uri/emailAddress.
+    + Reset sourcepos in `parseWithString'` when parsing a block
+      quote or list item. Otherwise it can happen that by the
+      time `parseWithString'` is called, the position has already
+      been set to the next file on the command line. Fixes an
+      odd bug with `rebase_relative_paths` (#11888).
+    + `rebase_relative_paths`: recognize URLs with unknown schemes
+      (#11858).
+    + Use `takeWhile1P` in the hot inline parsers `str`, `code`,
+      `enclosure`, and `mmdShortSubscript`.
+    + Reset sourcepos in `parseWithString'` when parsing a block quote
+      or list item (#11888). This ensures that `rebase_relative_paths`
+      will see the right source file.
+
+  * Typst reader:
+
+    + Map `form: "prose"` citations to AuthorInText (#11846,
+      Samuel Huang).
+    + Make the handler maps monomorphic by wrapping the handlers
+      in newtypes with polymorphic fields (BlockHandler, InlineHandler).
+    + Store document labels in a Set instead of a list.
+    + In `pInline`, only perform the label-target check for
+      `ref` elements, not for every inline element.
+    + Handle `highlight` as a mark span (#11879, Samuel Huang).
+    + Collapse citations around soft break (#11897).
+    + Handle block content in inline element bodies (#11881,
+      Samuel Huang).
+    + Handle `#par` (explicit paragraph element).
+
+  * LaTeX reader:
+
+    + Support LaTeX3 (xparse) document commands (#7540).
+      Support the features described in the LaTeX usrguide.
+    + Fix `\qed` to produce U+00A0 (nbsp) instead of BEL.
+    + Fix `unescapeURL` handling of escaped backslash.
+    + Require that `\newif` names begin with "if".
+    + Fix position off-by-one after `##` in tokenizer.
+    + Fix doubled source positions in `retokenizeComment`.
+    + Make raw token capture O(1) per token.
+    + Make `untokenize` linear instead of quadratic.
+    + Fail `macroDef` fast on non-macro-defining commands.
+    + Peek at next token directly in `peekTok` instead of going
+      through `satisfyTok`.
+    + Skip `doMacros` state update for non-macro tokens.
+    + Build command dispatch maps (`inlineCommands`, etc.) once per parse.
+    + Keep ASCII quotes when ligatures are disabled.
+    + Don't discard state changes made in optional arguments.
+    + Keep nested conditionals balanced in `\iftrue` etc.
+
+  * Docx reader:
+
+    + Read ScreenTips as link titles (#11869, Robert Szarka).
+    + Use `comment-id` instead of `id` in AST for comments.
+
+  * ODT reader:
+
+    + Rewrite in monadic style. Net -994 lines. No changes to test output.
+    + Handle `textProperties` on paragraph styles (#2623).
+      Previously these just got ignored, not applied to the
+      paragraph's text.
+
+  * HTML reader:
+
+    + Don't require a closing tag for checkbox inputs.
+      `<input>` is a void element.
+    + Allow omitted `</tr>` in tables. The `</tr>` closing
+      tag is optional in HTML.
+    + Don't drop cells when there are too few `<col>` elements.
+    + Let the first of duplicate attributes win. HTML specifies that
+      the first occurrence wins.
+    + Respect `raw_html` for inline `<style>` elements.
+    + Use a Map for the note table.
+    + Report the noteref position for unresolved notes. The
+      ReferenceNotFound warning was logged after the
+      whole document had been parsed, so it always pointed at the
+      end of the input. Record the position of the first reference
+      to each note and use it in the warning.
+    + Find list style anywhere in the class attribute.
+      Previously `<ol class="fancy lower-roman">` got DefaultStyle,
+      because the whole class attribute was compared against the
+      known style names. Check each class individually. As a side
+      effect, an unrecognized class no longer prevents falling back
+      to the style attribute.
+    + Limit iframe nesting depth.
+    + `htmlTag`: Don't copy the remaining input on each invocation. A
+      space was appended to the remaining input to guarantee a
+      TagPosition token after the parsed tag; since the input is a
+      strict Text, this copied the entire remaining input every
+      time htmlTag was called (e.g. for every inline HTML tag in a
+      markdown document), giving quadratic behavior in tag-dense
+      documents. Instead, handle the case where the tag is the
+      final token by computing the end-of-input position directly.
+    + Pass the tag name to `pSpanLike`. The inline dispatcher already
+      knows which span-like element it is looking at, so there is
+      no need for pSpanLike to try a parser.
+    + Fix `pre/code` attribute precedence for first-wins dedup.
+    + Implement `pSatisfy` as a single parsec primitive.
+    + Add a fast path to `pTagText`: when the text contains no
+      character that could parse as anything but Str, Space, or
+      SoftBreak under the enabled extensions (and we are not in a
+      pre element), return B.text directly.
+    + Reorder `pTagContents` to try `pStr` and `pSpace` before the
+      math, smart punctuation, and raw TeX parsers. This is safe
+      because pStr cannot consume the special characters that
+      start those parsers, and it avoids most guard checks on the
+      slow path. This makes the html reader benchmark about 33%
+      faster and halves its allocation.
+
+  * Muse reader:
+
+    + Try `str` earlier in inline parser. This makes the reader 2x
+      faster and reduces heap allocation by 60%.
+    + Check raw line before parsing table rows. Table row parsers
+      are speculatively tried at every paragraph line boundary via
+      the terminator continuation. This change gives another 2x
+      speed improvement.
+
+  * Org reader:
+
+    + Fix hard parse failure on bare backslash.
+    + Recognize `.pdf` as an image format (#11859). This matches
+      the behavior of Emacs, which will render `[[file:foo.pdf]]`
+      as an image.
+    + Make `#+OPTIONS: ^:nil` disable all sub-/superscript parsing.
+    + Allow `-` and `_` in inline footnote labels. Org footnote labels
+      may contain word-constituent characters, hyphens and underscores.
+    + Fix swapped arguments in exportSettings parser.
+    + Don't lowercase meta keyword twice.
+    + Avoid quadratic complexity when parsing table rows. Parsing
+      a 32000-row table drops from 7.8s to 0.9s (and scales
+      linearly instead of quadratically); maximum residency also improves.
+    + Use a Set for anchor ids. Reading a document with 64000
+      anchors and as many internal links drops from 23.5s to 5.2s
+      and now scales linearly.
+
+  * RST reader:
+
+    + Use a predicate to test for for special characters.
+    + Avoid double-parsing lines preceding a non-underline.
+    + Fail fast when no link can start at this position.
+    + Use `lookupGE` to find the next anonymous key. Parsing a
+      document with 16000 anonymous links drops from 5.2s to 2.0s.
+    + Replace association list with Map for resolving note references.
+      Parsing a document with 16000 named notes drops from 5.8s
+      to 3.5s, and scaling is now linear.
+    + Fix a bug that led to an empty class for code blocks with
+      no specified language.
+
+  * CommonMark reader:
+
+    + Avoid nested walks in `tex_math_gfm` handling.
+    + Avoid rebuilding the token list with `map id` in
+      `sourceToToks` in the common case where the source starts
+      at line 1.
+
+  * AsciiDoc reader:
+
+    + Resolve footnotes, stem, and icons during conversion.
+      Previously the reader made three separate passes
+      over the parsed AsciiDoc AST (for footnotes, stem math types,
+      and icons) before converting to the pandoc AST. Instead,
+      resolve all three during the toPandoc conversion, which
+      already traverses everything once, threading footnote state
+      and document attributes through a StateT layer. Table
+      headers are now converted before body rows so that footnote
+      resolution follows document order. This makes the reader
+      about twice as fast on typical documents.
+
+  * Djot reader:
+
+    + Fix a bug that led to an empty class for code blocks with
+      no specified language.
+
+  * Vimwiki reader:
+
+    + Split class attribute and put it in the proper slot in
+      pandoc's Attr.
+
+  * Typst writer:
+
+    + Omit blank line at end of block (#11844). This is just a
+      cosmetic change; it is not semantically significant.
+    + Emit label for bare table if present (#11849). Previously a label
+      was only emitted if the table was figurized (and not
+      `.typst:no-figure`).
+
+  * RST writer:
+
+    + Apply `nowrap` to just footnote label, not body.
+      This bug surfaced after `nowrap` was fixed in doclayout.
+
+  * Docx writer:
+
+    + Fix sizing for images (#11838). Setting size to a percent
+      now scales image to percent of page width. Previously a
+      percent width or height would just provide a maximum bound
+      rather than scaling.
+    + Include default style even if paragraph has non-style props
+      (#11867). Previously a paragraph that was, e.g. center-aligned
+      would be missing its default Body Text style. Also ensure that
+      any block sequence (list items, table cells, block quote,
+      div), First Paragraph is set for the first paragraph in the item.
+    + Use `_` to start all bookmark names (#11845). This ensures that
+      they are "hidden" and will not be read by screen readers.
+    + Honor CSL hanging-indent and spacing hints (#11871, Samuel Huang).
+    + Add a fast path to `withDirection`.
+    + Avoid double `withDirection` for Space and SoftBreak.
+    + Map link/image titles to ScreenTips.
+    + Write link titles as ScreenTips (#11869, Robert Szarka).
+    + Properly signal error if reference docx can't be parsed.
+      Previously this led to an incomprehensible error at a later
+      phase.
+    + Make `convertSpace` linear instead of quadratic. On an ad
+      hoc benchmark (4 paragraphs of 80K words each), conversion
+      time drops from 3.2s to 1.1s, and time no longer depends on
+      paragraph length (16 x 20K words previously took 1.8s, now
+      also 1.2s).
+    + Cache token-type styles instead of rebuilding per Code.
+      On an ad hoc benchmark with 100K inline code spans,
+      conversion time drops from 2.4s to 1.5s.
+    + Add FirstParagraph class after display math (#11900).
+      This way the continuation text can be styled flush-left
+      in a style where normal paragraphs are indented.
+    + Treat a "mixed" widths table as all-default (#11899). Previously if
+      some columns were ColWidthDefault and others ColWidth 0.x,
+      we would get columns with a specified width of 0 for the default
+      ones. Instead, treat all columns as default in this case.
+    + Use `comment-id` instead of `id` in AST for comments.
+      Note that the Docx writer will still interpret an `id`
+      attribute for legacy compatibility, so if you use markdown
+      files that specify `id`, they should still work.
+
+  * TEI writer:
+
+    + Use `rend`, not `rendition` attribute, on milestone
+      (#11842, Yusuf Efe) `rendition` takes pointers to rendition
+      descriptions, while `rend` is the free-text attribute,
+      which is what a plain "line" value needs.
+
+  * LaTeX writer:
+
+    + Avoid nested walk in table cell line-break handling.
+    + Don't use `footnotehyper` for notes in longtable.
+      Instead, generate them manually as we do for floating tables.
+      This removes our dependency on footnotehyper, and resolves a
+      compatibility problem with `endfloat` (#11857).
+    + Remove unused `stInternalLinks` state field. The
+      field has not been read since the writer switched to always
+      adding hypertargets, but we were still doing a full-document
+      query to populate it.
+    + Avoid needless conversions in `sectionHeader`.
+      The note-free and link-free variants of the heading text
+      were rendered for every heading, even though the former is
+      only needed when the heading contains a note, image, or
+      identified span, and the latter only for unnumbered, listed
+      headings.
+    + Fuse preprocessing passes in `inlineListToLaTeX`.
+      The strut-insertion and quote-kerning fixups were separate
+      list traversals, allocating an intermediate list each, and
+      this function is called at every level of inline nesting.
+      Combine them into a single pass.
+    + Avoid String round-trip for highlighted inline code.
+    + Don't unpack code string to choose `lstinline` delimiter.
+    + Only compute PDF trailer ID when `SOURCE_DATE_EPOCH` is set.
+    + Use `showHex` instead of (slower) `printf` in `toLabel`.
+
+  * RST writer:
+
+    + Don't re-transform stored labels and alt text.
+      Reference labels, image substitution labels, and alt text are
+      stored after the document-wide walk in inlineListToRST has
+      already applied transformInlines (flattening, backslash-space
+      insertion, etc.). Rendering them with inlineListToRST applied
+      these non-idempotent transformations a second time, inserting
+      duplicate `\ ` markers. With `--reference-links` this could
+      make the inline reference and its definition render
+      differently, producing a broken RST reference.
+
+  * Native writer:
+
+    + Render directly instead of using pretty-show.
+      Previously writeNative used pretty-show's `ppDoc`, which shows
+      the document, tokenizes and re-parses the result into a
+      generic Value, and lays that out via Text.PrettyPrint.HughesPJ.
+      The layout step dominated the cost of the writer (and of
+      any pipeline producing native output). We now build a
+      width-cached layout tree directly from the AST and render
+      it with a small renderer that reproduces HughesPJ's layout
+      algorithm exactly (including the ribbon computation with
+      ribbonsPerLine = 1.2 and the treatment of glued closing
+      delimiters), so the output is byte-for-byte identical to
+      before. Verified against the old binary on all golden
+      .native files and the markdown test corpus at many column
+      widths, in both standalone and plain modes. The writer is
+      about 4x faster. Also remove the pretty and pretty-show
+      dependencies.
+
+  * XML writer:
+
+    + Respect `--standalone`. When standalone is selected,
+      we get a full Pandoc element with xml header and metadata. When
+      not, we get a fragment -- just the blocks.
+    + Use the pretty-printer instead of manual newlines.
+      Render the document with `ppcElement`, using a
+      configuration that treats elements with inline content as
+      inline tags, so that no significant whitespace is added
+      inside them. Consecutive text nodes are merged, SoftBreak
+      is written as a literal newline, and whitespace runs that
+      would not survive a roundtrip (e.g. `" \n"` or `"\n\n"`)
+      are encoded as Space and SoftBreak elements.
+    + Encode attribute names that are not valid XML names.
+      Pandoc attribute names may contain characters that are not
+      allowed in XML attribute names, such as colons
+      (`typst:property`). Use the common convention of encoding
+      such characters as `_xHHHH_`, where `HHHH` is the hexadecimal
+      code of the character: the writer encodes attribute names
+      (`foo:bar` becomes `foo_x003A_bar`) and the reader decodes
+      them.
+    + Don't drop attributes with empty values. The writer dropped
+      any attribute with an empty value, so user key-value
+      attributes like `("k","")` disappeared and did not round
+      trip.
+    + Improve performance: the XML writer is now on par with the
+      JSON writer.
+
+  * EPUB writer:
+
+    + Render TOC item titles in the host monad. Previously each TOC
+      item title in the nav entry was rendered with a separate
+      `runPure (writeHtmlStringForEPUB ...)`. Since every one of
+      these invocations starts with a fresh CommonState, the
+      translations YAML file was re-read and re-parsed for every
+      TOC item, which accounted for a significant part of the
+      EPUB writer's run time on documents with many sections.
+    + Speed up MathML/SVG detection for the manifest.
+
+  * Powerpoint writer:
+
+    + Add archive entries in a single pass.
+    + Cache the parsed slide master in WriterEnv.
+    + Skip speaker-notes walk when there are no notes.
+
+  * ANSI writer:
+
+    + Fix missing bar on blockquote's first line (#11804,
+      Gaurav Vijay Jadhav D.).
+
+  * HTML writer:
+
+    + Fix typo in `intrinsicEventsHTML4`. The list had
+      `onmouseout` twice and was missing `onmousemove`.
+    + Don't emit `<p></p>` for paragraphs with no rendered content.
+    + Improve email obfuscation. Preserve formatting (e.g. emphasis)
+      in the link text of obfuscated mailto links. Preserve link
+      attributes in reference- and JavaScript-obfuscated links.
+      Avoid double-escaping the already-rendered link text in the
+      fallback branch for unparseable mailto URLs.
+    + Respect `--id-prefix` in EPUB3 footnote section id.
+    + Respect incremental/nonincremental classes inside columns.
+    + Make KaTeX CSS URL handling consistent with the JS URL.
+    + Use truncate consistently for table width percentages.
+      Previously the table width could exceed the sum of column widths.
+    + Avoid walking section contents when not producing slides.
+    + Hoist attribute set unions to top level.
+    + Make `strToHtml` more efficient. Replace the
+      `T.groupBy`-based implementation, which allocated a list of
+      Text fragments and round-tripped through String, with a
+      simple `T.break` scanner.
+
+  * Org writer:
+
+    + Don't render table body rows twice. Table rows
+      were converted once to compute column widths and then again
+      to produce the output. Since blockListToOrg is stateful, any
+      footnote in a table cell was registered twice, yielding
+      duplicate footnote definitions and skewed numbering; it also
+      doubled the rendering work. Reuse the first conversion.
+    + Use `#+begin_export html` for raw HTML blocks. `#+begin_html`
+      was removed in Org 9.0 (2016).
+    + Don't treat bare punctuation as a list marker.
+      The check that keeps ordered list markers from ending up at
+      the beginning of a line matched `Str "."` and `Str ")"`,
+      since `T.all isDigit ""` is True. Require at least one digit.
+    + Don't emit `<<>>` for spans with no id.
+    + Avoid `=` delimiter for inline code containing `=`.
+      Org has no escape mechanism inside verbatim text, so `=code
+      with ==` did not parse as verbatim. Fall back to the
+      equivalent `~...~` delimiter when the content contains `=`
+      (and no `~`).
+    + Escape square brackets in links. Link targets
+      containing square brackets broke the bracket link syntax.
+      Escape targets the way Emacs' `org-link-escape` does:
+      backslash-escape brackets and double backslash runs occurring
+      before a bracket or at the end of the target. Link
+      descriptions cannot contain escapes; instead, like
+      `org-link-make-string`, insert a zero-width space between
+      consecutive closing brackets and before a closing bracket at
+      the end of the description.
+    + Build escaped strings from chunks, not characters.
+      `escapeString` allocated one Doc node per character for any
+      string containing a non-alphanumeric character. Split on the
+      (rare) special characters instead and emit intervening text
+      as single literals. No change in output.
+    + Emit definitions for footnotes nested in footnotes.
+    + Use a counter for footnote numbers. Computing the
+      reference number as `length stNotes + 1` walked the
+      accumulated note list for every footnote, making note
+      numbering quadratic in the number of notes.
+
+  * Org reader and writer:
+
+    + Make code line comma-escaping match Emacs' behavior.
+      Org's escaping rule for code in src/example blocks adds a
+      comma to lines matching `^[ \t]*,*(\*|#\+)`, i.e. lines
+      already starting with commas before `*` or `#+` get an
+      additional comma; unescaping removes one comma from such
+      lines. The writer previously left a literal `,#+foo` line
+      unescaped, and the reader then stripped its comma when
+      reading the result back, corrupting the code on round trips.
+      Writer and reader now both handle runs of commas, matching Emacs.
+
+  * Text.Pandoc.ImageSize:
+
+    + ImageType now derives Eq [API change].
+    + Fix typo in bare JPEG signature detection.
+    + Fix size detection for lossless (VP8L) WebP.
+    + Make EMF parsing more robust.
+    + Don't let zlib errors escape as exceptions in `pdfSize`.
+      Treat malformed streams as a parse scanner (so we keep
+      scanning the rest for a `/MediaBox`).
+    + Fix AVIF detection and parsing.
+    + Take bounding box origin into account for EPS. The
+      size was computed from the upper corner alone, giving wrong
+      dimensions for EPS files whose bounding box has a non-zero origin.
+    + Handle commas and fractional numbers in SVG `viewBox`.
+    + Add tests for image type and size detection (Tests.ImageSize).
+    + Determine JPEG size without decoding the image (which can
+      allocate huge amounts of memory). If the header scan fails,
+      we still fall back to the full decoder.
+    + Scan PDF object streams in chunks, not byte by byte.
+    + Speed up `findSvgTag` by using a single pass. Up to 60X
+      faster on files with few `<` characters.
+    + Determine PNG size without decoding the image.
+      If the header scan fails, we still fall back to the full decoder.
+    + Use `writerDpi` for AVIF images instead of hardcoding 72.
+      With the default options this changes the assumed resolution from
+      72 to 96 dpi.
+    + Allow whitespace between number and unit in `numUnit`.
+      So e.g. `width="3 cm"` is now recognized.
+    + Handle largesize and size-0 boxes in AVIF parser.
+    + Make checkDpi default to 72 for negative dpi values, not
+      0; a negative dpi would produce negative dimensions in
+      `sizeInPoints`.
+
+  * Text.Pandoc.SelfContained:
+
+    + Fix inverted charset condition in `makeDataURI`.
+    + Keep semicolon in `@import` fallback output.
+    + Make `</script` check case-insensitive.
+    + Prefix all `url(#...)` occurrences in SVG attributes.
+      Previously only the first got prefixed rewritten.
+    + Handle gzip decompression errors gracefully.
+    + Remove unused `isHtml5` field from ConvertState.
+    + Cache fetched resources. Previously every occurrence of a
+      resource was fetched, decompressed, and CSS-rewritten
+      independently, so a document referencing the same image
+      N times triggered N network requests. Failed fetches are
+      cached too, so each missing resource is now reported only once.
+    + Only add `role` and `aria-label` when inlining SVGs.
+      Do not add them to other elements with `src` attributes.
+    + Escape only what is needed in textual data URIs.
+
+  * Text.Pandoc.UTF8:
+
+    + Avoid copying input when it contains no CRs. `toText` and
+      `toTextLazy `unconditionally ran a CR-removing
+      filter over the input, allocating a full copy of the document
+      even in the common case where no CRs are present. Check for a
+      CR first (B.elem, a fast memchr) and reuse the input buffer
+      unchanged if none is found; for the lazy variant, do this
+      chunk-wise to preserve laziness. On a 10 MB LF-only input
+      this makes `toText` over 4x faster; when CRs are present the
+      extra scan is not measurable.
+    + Make `readFile` exception-safe. Use `withFile`
+      instead of `openFile` so the handle is closed even if reading
+      throws.
+
+  * Text.Pandoc.Class:
+
+    + Avoid copying input in `toTextM`. Skip the CR-filtering
+      copy when the input contains no CRs, as already done in
+      Text.Pandoc.UTF8.toText.
+    + Make `runSilently` error-safe. Previously, if the action
+      passed to runSilently threw an error that was later caught,
+      the verbosity remained pinned at ERROR and all previously
+      accumulated log messages were lost. Now the original log
+      and verbosity are restored even when the action fails.
+    + Fix `isRelativeToParentDir`. Compare the first path
+      component rather than just looking at a prefix, to
+      correctly handle paths like `..foo/bar.yaml`.
+    + Fix base64 detection in `extractURIData`. The base64 indicator
+      in a data URI is the final parameter of the media type and may
+      follow other parameters, e.g. `charset`. Previously, the
+      code expected `;base64` to be the only parameter.
+    + Fix percent-decoding in `extractURIData`.
+    + Report accurate offset in `toTextM` errors. Scan for the first
+      invalid UTF-8 sequence and report its actual position and byte.
+    + Reset HTTP manager in `setNoCheckCertificate`. The HTTP manager
+      is created lazily with TLS settings based on `stNoCheckCertificate`
+      and then cached in CommonState, so changing the option after the
+      first request had no effect. Discard the cached manager when the
+      option's value changes.
+    + Don't follow symlink cycles in `addToFileTree`.
+    + Finish factoring `openURL` into Text.Pandoc.Class.IO.HTTP.
+      Commit 455bea907 added the new module but did not register it
+      in pandoc.cabal or remove the original definitions.
+    + `logOutput`: avoid multiple `hPutStrLn`, which can cause confusing
+      interleaving.
+
+  * Text.Pandoc.MediaBag:
+
+    + Use hashlazy to avoid copying media contents.
+    + Treat `data:` and `file:` URI schemes case-insensitively.
+    + Make MediaItem mime type and path strict. `mediaContents`
+      is left lazy so contents need not be forced at insert time.
+    + Use `Text.Pandoc.URI.isURI` in `canonicalize`. `Network.URI.isURI`
+      treats Windows drive-letter paths like `c:/foo.png` as URIs.
+    + Only reject `..` as a path component. The insertMedia check used
+      `isInfixOf`, so a harmless name like foo..bar.png was silently
+      renamed to its content hash.
+    + Collapse `.` and `..` components in `canonicalize`. `normalise`
+      does not remove redundant path components, so `img/../a.png`
+      and `a.png` were distinct keys. Use `makeCanonical` (as
+      PandocPure's FileTree already does for its path-indexed map),
+      which also handles duplicate and trailing slashes, replacing
+      backslashes with slashes first.
+    + Prevent `mediaPath` collisions between keys. The friendly
+      mediaPath was derived by percent-unescaping the key, so
+      distinct keys like `a%20b.png` and `a b.png` produced the same
+      mediaPath ("a b.png") and silently clobbered each other on
+      extraction (and inside docx/epub archives). Now the original name
+      is only kept if the key contains no percent sign, so `mediaPath`
+      equals the key and distinct keys yield distinct paths; anything
+      percent-encoded gets a content-hash name. Hashed names can
+      only coincide for identical contents, which is harmless.
+
+  * Text.Pandoc.XML.Light:
+
+    + Fix escaping of repeated `]]>` in `CDATA`.
+    + Make `escStr` more efficient.
+    + Avoid round-trips in `ppCDataS` prettify path.
+      This makes `showCData` and `ppcCData` unused, so they are
+      removed.
+    + Parse XML fragments from the event stream instead of using
+      xml-conduit's document parser, which requires a single root
+      element. Our earlier woraround with a wrapper element was
+      fragile. Behavior changes:
+
+      - Content fragments with an XML declaration or DOCTYPE
+        followed by multiple root elements, and text-only or empty
+        input, now parse instead of erroring.
+      - Attributes now preserve document order instead of being sorted
+        alphabetically (the document parser stored them in a Map).
+      - Errors for unresolved entities and mismatched tags now
+        report source positions.
+
+   + Use `text-builder` package for rendering, instead of text's
+     lazy Text builder. On a large document this cuts docx conversion
+     time by about 13%; output is byte-for-byte identical.
+   + Expose `ppcTopElement` from Output.
+   + ConfigPP now has a field `inlineTag` that checks for inline
+     tags. Inline tags are printed on one line and not indented,
+     by default. Export `useInlineTags`, `prettyConfigPP`.
+
+  * Text.Pandoc.Sources:
+
+    + Add bulk `takeWhileP`/`takeWhile1P` combinators [API change].
+      Character streams over Sources previously had to be
+      consumed one character at a time via `satisfy`, at a cost of
+      several allocations and monadic binds per character. The new
+      combinators scan a whole run of matching characters with a
+      single parser invocation using `T.span`, while replicating the
+      exact semantics of `T.pack <$> many/many1 (satisfy f)`,
+      including empty-chunk handling, position updates at chunk
+      boundaries, and parsec's error messages.
+    + Use the new bulk `takeWhileP`/`takeWhile1P` combinators across
+      readers.
+
+  * Text.Pandoc.Translations:
+
+    + `setTranslations` now keeps an already-loaded translation
+       table when the language is unchanged, instead of
+       unconditionally clearing the cache and forcing a re-read and
+       re-parse of the translations YAML file on the next `translateTerm`.
+    + Term names in translation files are now parsed with a
+       precomputed Map lookup instead of the derived Read instance,
+       which is very slow for a 22-constructor enum.
+
+  * Text.Pandoc.Chunks:
+
+    + Remove vestigial `nav-path` attribute and `rmNavAttrs` walk.
+      This no longer did anything; output is unaffected.
+    + Use `compactifyTable` for tables produced by all readers.
+      Remove old ad hoc `paraToPlain` at the table cell level.
+      This should ensure that we don't get tables that mix Plain
+      and Para (#11864). Such tables tend to look funny when rendered in
+      docx and other formats.
+
+  * Text.Pandoc.Data:
+
+    + Fix `getDataFileNames` with `-embed_data_files`. Previously
+      it was not looking in the right directory and not
+      recursing.
+
+  * Text.Pandoc.Shared:
+
+    + `taskListItemFromAscii`: Fix incorrect treatment of `[ ]` as
+      checked.
+    + Add `stringifyInlines`, a single-pass `stringify` for
+      inlines [API change]. This is about 6x faster than `stringify`
+      for long inline sequences
+    + Speed up `stringify` by making it accumulate `[Text]`
+      and concatenate once at the end, instead of mappending at every node.
+    + Use `stringifyInlines` instead of `stringify` where possible.
+    + Add new function `compactifyTable`. [API change]
+      This converts cells that consist in a single Para block to a
+      Plain, provided the table contains only such cells (or empty cells).
+    + Drop expired entries in `decrementTrailingRowSpans`.
+      Entries whose RowSpan fell to 0 were left in the map, relying
+      on every consumer to guard against them. Delete them instead.
+    + Recognize empty task list items in `toTaskListItem`.
+    + Make `endsWithPlain` look inside DefinitionList.
+      endsWithPlain recursed into the last item of BulletList and
+      OrderedList but ignored DefinitionList, so list items ending
+      with a compact definition list were treated as loose by the
+      RST, Org, and Haddock writers.
+    + Avoid Text -> String round-trips in `htmlAttrs`.
+      This adds a FromText constraint to `htmlAttrs` and
+      `tagWithAttrs` [API change].
+    + Fuse traversals in `ensureValidXmlIdentifiers`.
+
+  * Text.Pandoc.Writers.Shared:
+
+    + Fix logic bug in `splitSentences`.
+    + `lookupMetaBool`: treat empty block or inline list as False.
+    + `htmlAttrs`: escape id and class attributes, like the others.
+    + `stripLeadingTrailingSpace` - strip multiple Space, if present.
+    + `toSubscript`: handle minus sign.
+    + Fix `ensureValidXmlIdentifiers` for Figure and table
+      sub-elements, resolving a bug that produced broken internal
+      links in the HTML4/XHTML, EPUB, DocBook, TEI, ICML, FB2, and
+      ODT writers.
+
+  * Text.Pandoc.Parsing:
+
+    + Improve performance of `uriScheme` by using a trie. Up to 15%
+      faster in URL-heavy documents with `autolink_bare_uris`.
+    + Minor code cleanup.
+    + Remove `$` checks in math when delim is `\(` or `\\(`.
+    + Make `anyOrderedListMarker` more efficient.
+
+  * HTML template:
+
+    + Dark mode support (#11831, Clar Fon).
+
+  * reveal.js template:
+
+    + Fix plugin paths (#11907).
+
+  * flake.nix: parse allow-newer and allow-newer-deps in
+    stack.yaml.
+
+  * Make `embed_data_files` flag default to True. Remove flag
+    settings from cabal.project. This makes it possible to
+    override it on the command line.
+
+  * Depend on commonmark 0.3.1, commonmark-extensions 0.2.7.3,
+    commonmark-pandoc 0.3.0.2 (major performance improvements).
+
+  * Depend on released asciidoc 0.1.1 (major performance
+    improvements).
+
+  * Use released texmath 0.13.3 (major performance improvements).
+
+  * Depend on released djot 0.1.4.3 (major performance
+    improvements).
+
+  * Use released citeproc 0.14 (major performance improvements).
+
+  * Use released doclayout 0.6.
+
+  * Use released zip-archive 0.5 (major performance
+    improvements).
+
+  * Use released skylighting-0.15 (major performance
+    improvements).
+
+  * Depend on released doctemplates 0.11.1.
+
+  * Depend on released typst 0.12.
+
+  * Require text >= 2.0.
+
+  * Bump upper bound for unicode-data.
+
+  * Allow crypton 2.0.x.
+
+  * Allow Diff 2.0.
+
+  * Add `tools/diff-golden-tests.sh`.
+
+  * Fix `tools/diff-zip.sh` on non-Darwin.
+
+  * Add `tools/benchplot.js`. This creates a nice graph comparing two
+    benchmarks.
+
+  * `typst-properties.md`: fix fill syntax in Typst property
+    examples (#11855, zenor0).
+
+  * Remove tested-with from cabal file. We tend not to keep it up to date.
+
+  * Fix typo in Lua filter example (#11875, Andonome).
+
+  * Fix a bug in jats-reader.xml (duplicate attribute)
+
+## pandoc 3.11 (2026-08-28)
+
+  * Add `--math-method` option. This replaces (now deprecated but
+    still functional) options `--mathml`, `--mathjax`, `--gladtex`,
+    `--katex`, `--webtex`. The `plain` style can now be specified
+    explicitly. In defaults files, `html-math-method` is now
+    `math-method` (though `html-math-method` will still work).
+
+  * Make `mathml` the default math-method (#11751).
+
+  * Add `--completion={bash,zsh,fish}` (#8542, wzy).
+    Make `--bash-completion` an alias of `--completion=bash`.
+    See the manual for instructions on how to use these completions.
+
+  * Text.Pandoc.Options [API change]:
+
+    - Rename HTMLMathMethod type to MathMethod.
+    - Rename `writerHTMLMathMethod` field of WriterOptions to
+      `writerMathMethod`.
+
+  * Markdown reader:
+
+    + Add a syntax `(1@label)` for resetting example list counter
+      (#10940). This is needed often at the beginning of a chapter.
+
+  * MediaWiki writer:
+
+    + Put `<nowiki>` around possible URLs (#11834). Otherwise they get
+      linkified automatically.
+
+  * Docx reader:
+
+    + Handle case where non-header rows come before header rows (#11833).
+    + Improve handling of tables with uneven rows (#11833).
+
+  * RTF Reader:
+
+    + Add support for nested tables (#11218, Alex).
+
+  * Typst reader:
+
+    + Remove handling of 'block' as an inline-level element (#11814).
+
+  * HTML reader:
+
+    + Handle `pre` without `code` (#11810). Preserve whitespace as
+      nonbreaking spaces.
+
+  * ODT/OpenDocument writers:
+
+    + Support RTL text direction (#11301). RTL is now properly handled
+      in these cases: `dir: rtl` (or `ltr`) in document metadata; an
+      RTL `lang` in metadata (e.g. `he`, `ar`), unless overridden by
+      `dir`; a `dir` attribute on a Div. Code blocks remain ltr
+      regardless.
+    + Use `style:language-complex` rather than `fo:language` for RTL
+      languages (#11301).
+    + Fix treatment of DefaultHighlighting (#11829).
+
+  * Docx writer:
+
+    + Honor CSL bibliography formatting hints emitted by citeproc (#11871).
+      Bibliographies from styles with `hanging-indent="true"` (e.g. APA)
+      now get a hanging indent, and CSL `line-spacing`/`entry-spacing`
+      are mapped to paragraph spacing properties.
+
+    + Initialize envLang from `lang` metadata (#11301).
+      This ensures that setting `lang` will affect the whole document.
+      Previously, setting `lang` to `he` was not sufficient to make
+      the document RTL.
+
+  * JATS writer:
+
+    + Fix illegal use of `p` element inside `p` (#11809).
+
+  * Ms writer:
+
+    + Fix treatment of DefaultHighlighting (#11829).
+      (Regression from 3.8.)
+
+  * ConTeXt writer:
+
+    + Fix bug in syntax highlighting (#11829). (Regression from 3.8.)
+
+  * Text.Pandoc.App.Opt:
+
+    + In Opt, change `optHTMLMathMethod` to `optMathMethod`. [API  change]
+
+  * MSI installer: Fix upgrade detection for per-machine installations
+    (#11827, Wrong-Code). Previously, registry records of previous
+    versions were not being removed.
+
+  * Text.Pandoc.Templates:
+
+    + Fix bug in `getTemplate`. When calling `fetchItem` in
+      `getTemplate`, we temporarily reset the `stSourceURL` in
+      CommonState so that the template is sought locally. Previously, an
+      exception in `fetchItem` would prevent `stSourceURL` from being
+      set back to its original value. This could result in a local file
+      being fetched instead of a remote one. Note that an exception is
+      triggered when one uses e.g. `--template default.html5`; in that
+      case `getTemplate` handles the exception by looking for the file
+      in the user data directory. This patch fixes the bug so that the
+      `stSourceURL` is reset regardless of whether `fetchItem` raises an
+      exception. Thanks to Yingjie Su for identifying the problem.
+
+  * beamer template: remove spurious extra tableofcontents (#11819).
+
+  * Text.Pandoc.App.CommandLineOptions:
+
+    + Export OptionSpec, which can encode the type of completion
+      needed by each option (wzy).
+
+  * Add new unexported module Text.Pandoc.Completion (wzy).
+
+  * Replace a use of `nub` with `nubOrd`.
+
+  * Use latest releases of djot, asciidoc, typst, texmath.
+
+  * MANUAL.txt:
+
+    + Add a note that `thanks` in typst doesn't currently work (#11807).
+    + Note that sourcepos extension works for djot too.
+
+## pandoc 3.10.2 (2026-08-11)
+
+  * Markdown reader:
+
+    + Raw HTML: fix handling of void `hr` element (#11793).
+
+  * LaTeX writer:
+
+    + Omit empty caption on unnumbered tables (#11795).
+    + Emit accumulated `footnotetext` at the first available
+      opportunity (#11773).
+
+  * Typst writer:
+
+    + Don't alter curly quotes in strings, even with `smart` (#11788).
+      This reverts commit 04848401d5711d0da74e6e32a7aedc6c2d661a71.
+    + Make writer sensitive to `typst-label` attribute (#11794).
+      If this attribute is set, the writer will output a label.
+      (This overrides labels based on identifiers, when identifiers
+      are present.)
+
+  * Typst template: rename `horizontalrule` to `horizontalRule` , so
+    it matches the polyfill. (#11784, Ian Max Andolina).
+
+  * Text.Pandoc.Readers.HTML.TagCategories (unexported): export `voidTags`.
+
+  * epub.css: Add support for dark mode (k6G52m4Dz75W).
+
+  * WASM build: restore legacy exception handling,
+    for compatibility with wasmtime (#11787).
+
+  * Use new release of asciidoc (fixing problems with row/colspans
+    and footers in tables).
+
+  * Use new release of texmath (fixing problems with equations containing
+    `\tag`, `\label`, or comments).
+
+  * `MANUAL.txt`: Correct Asciidoctor name casing (gemmaro, #11782).
+
+  * `INSTALL.md`: Update Fedora link to pandoc-cli package (#11798,
+    Philipp Gillé).
+
+  * `CONTRIBUTING.md`: remove suggestion to submit Lua filters (#11800).
+
+  * Add `doc/twenty-years-of-pandoc.md`.
+
+  * Changelog - fix pandoc 0.1 release date.
+
+  * Add `release-announcements.txt` (scraped from pandoc-announce).
+
+## pandoc 3.10.1 (2026-07-21)
+
+  * New output format `t2t` (Txt2Tags markup, <https://txt2tags.org>))
+    (luginf).
+
+  * New module Text.Pandoc.Writers.Txt2Tags, exporting
+    `writeTxt2Tags` (loginf) [API change]. Also exported from
+    Text.Pandoc.Writers.
+
+  * Change adding of `.yaml` extension in `--defaults` option (#11717).
+    Previously it was always added if the specified filename
+    lacked an extension. Now it is only added if there is
+    no file with the original name. This facilitates using
+    `--defaults` with bash/zsh `<(..)` or `=(..)`.
+
+  * RST reader:
+
+    + Fix nested placeholder resolution for inline elements (#11753,
+      Tobias Deiminger). (Regression from pandoc 3.6.)
+    + Treat undefined substitution references as plain text (#11727).
+      This mirrors rst2html behavior.
+
+  * Markdown reader:
+
+    + Ordered sublists must start with 1, er equivalent, e.g. i (#11735).
+      This brings the markdown parser in line with commonmark, and avoids
+      a lot of unintended list starts. Note that ordered lists that
+      are not sublists may still start with numbers other than 1.
+
+  * ODT reader:
+
+    + Don't create Emph just because of changed font (#11691).
+
+  * RTF reader:
+
+    + Support multi-paragraph list items.
+    + Support legacy `\pn/\pntext` paragraph numbering (#11686).
+
+  * Docx reader:
+
+    + Improve horizontal rule detection (#11689).
+    + Key list numbering off `abstractNumId`, fixing numbering for
+      restarted lists (#8367).
+
+  * LaTeX reader:
+
+    + Handle `\hypertarget` with one braced parameter (#7418).
+
+  * DokuWiki reader:
+
+    + Skip non-cell content after table row (#11739).
+
+  * Typst reader:
+
+    + Support `auto_identifiers` extension (#11041).
+      The extension is available for the typst reader but is off by
+      default; enable it with `-f typst+auto_identifiers`. The related
+      `gfm_auto_identifiers` and `ascii_identifiers` extensions are
+      also made available.
+    + Recognize `divider()` for horizontal rule (#11540).
+
+  * HTML reader:
+
+    + Fix unused variable warning in CI (#11704, Robertas).
+    + Strip `language-` from all classes, not just first (#11701).
+      Also combine classes from both code and pre class if they are
+      nested.
+
+  * Powerpoint writer:
+
+    + Keep tables and surrounding text on same slide (#11433, Chris
+      Callison-Burch). Previously, when a slide contained bullet
+      points before and after a table, content would be split across
+      multiple slides or use a two-column layout that didn't preserve
+      the source order.
+
+  * Texinfo writer:
+
+    + Fix spacing bug around HorizontalRule (#11749).
+    + fix escaping in links (#11758). Previously we dropped periods,
+      commas, etc. This was a regression from 2024. All we really need
+      to do is escape the comma.
+
+  * LaTeX writer:
+
+    + Provide a way to use table instead of longtable (#1023).
+      When the `float` class is attached to a table, a standard
+      floating `table` will be generated instead of a `longtable`.
+      Placement can be specified via the `latex-placement` attribute.
+      This will help, especially, those who use two-column layouts,
+      since `longtable` is incompatible with these.
+    + Fix footnotes in definition list headings (#8240).
+
+  * Markdown writer:
+
+    + Fix ordered list indentation bug (#11762).
+    + Improve identification of code language class by looking it up
+      in the syntax map (#11701).
+    + In YAML metadata, put double quotes around strings that are
+      numbers beginning with 0 or ending with 0 and
+      having a decimal point (#11715). Otherwise they will read as
+      YAML numbers and potentially be modified (e.g. 3.10 -> 3.1).
+
+  * Docx writer:
+
+    + Use namespace URI instead of prefix in extractPageLayout (#11697,
+      Robertas).
+
+  * ODT writer:
+
+    + Use starmath for math. This improves appearance and
+      editability of equations. The main code changes are due to
+      @jdpipe (#11470).
+    + Image anchoring, percent dimensions, text width resolution
+      (#11746, Can H. Tartanoglu). Inline images now emit
+      `text:anchor-type=as-char` on their `draw:frame`,
+      anchoring the frame as a character so it flows with the
+      surrounding text. When both width and height are given and the
+      width is a percentage, the width is now resolved against the
+      reference document text area width, mirroring how the docx
+      writer derives its print width from the reference docx section
+      properties. The height follows the aspect ratio.
+
+  * RTF writer:
+
+    + Emit real RTF lists with a list table.
+      Lists were written as plain paragraphs with a literal marker and a
+      hanging indent, carrying none of the `\ls`/`\ilvl` references or the
+      `\listtable`/`\listoverridetable` that the RTF list model (and pandoc's
+      own reader) expect, so lists could not round-trip.
+    + Allow fontsize to be specified (#11750). The fontsize is specified
+      in a variable or metadata field and passed through the renderer via
+      a Reader monad.
+
+  * Typst writer:
+
+    + Fold `lang` into `pickTypstAttributes` (#11673).
+      This ensures that `lang` attributes will be set for both
+      Divs and Spans.
+    + Add support for tight terms in Typst writer (#11748, Amir Dekel).
+      This just affects whether a blank line is emitted in the markup.
+      Note that pandoc's default template contains a show rule for
+      terms that will make these blank lines irrelevant, but this change
+      allows one to use tight lists with custom templates.
+    + Further tight term list improvements. For tight list items
+      consisting of just one Plain block, we no longer create a
+      `#block` for the definition; this allows it to remain on the
+      same line as the term.
+    + Emit `divider()` as horizontal rule (#11540).
+
+  * LaTeX template:
+
+    + The `caption` package is included and a default spacing
+      set between the caption and the table.
+
+  * Typst template:
+
+    + Remove custom show rule for terms. Instead, we use a set rule
+      to set hanging-indent.
+    + Remove old `horizontalRule` definition from default template.
+    + Polyfill `divider` for typst < 0.15.
+    + Allow multiword keywords (#11730, Albert Krewinkel).
+      Typst expects single words as keywords, so keywords consisting of
+      multiple words must be quoted (and should not be wrapped).
+
+  * HTML template:
+
+    + Remove hard-coded font-size for print CSS. Print CSS now uses
+      the inherited font-size.
+
+  * epub.css:
+
+    + Get rid of obsolete #TOC rules (#11747). We don't generate
+      anything with the TOC id in epubs. A table of contents is in
+      `nav#toc` and we have rules for that.
+    + Put clause for all headings before individual h1, h2, ...
+      (#11742). This is more logical, since the individual clauses
+      are meant to override.
+
+  * Text.Pandoc.Shared:
+
+    + Improve `makeSections` (#11745). Previously it would sometimes
+      create doubled section divs. By leaving the inner heading's id
+      on the heading itself, and then consolidating the inner and outer
+      section divs, we can avoid this undesirable result.
+    + `taskListItemToAscii`: handle empty task list case.
+    + `taskListItemFromAscii`: handle empty task list case (#11599,
+      Chirag Dhamange).
+
+  * Text.Pandoc.App.CommandLineOptions:
+
+    + Use `optCSL` and `optBibliography` from Opt (#11741). Previously
+      we set `optMetadata` directly, but that had some unintended
+      effects, especially in interacting with defaults files. With
+      this change, a `--csl` on the command line can override one set
+      in a prior defaults file.
+
+  * Text.Pandoc.App:
+
+    + Enable `auto_identifiers` when a table of contents is requested
+      (#11041). Table-of-contents entries link to heading identifiers,
+      so when `--toc/--table-of-contents` is given, force the
+      `auto_identifiers` extension on for the input format even when it
+      is off by default (as it now is for typst).  This makes
+      typst-to-markdown `--toc` produce working links.
+
+  * Text.Pandoc.Writers.Shared:
+
+    + `htmlAttrs` - don't add `data-` prefix for `markdown` (#11685).
+      This is necessary for the `markdown_attribute` extension to
+      work properly.
+
+  * Ensure that IO error messages go to stderr (#11710).
+
+  * Use emojis 0.1.5, texmath 0.13.2,typst 0.11, typst-symbols 0.3,
+    pandoc-types 1.23.1.2, djot 0.1.4.1, commonmark-extensions 0.2.7.1,
+    skylighting-format-blaze-html 0.1.2.1.
+
+  * Add Makefile rule to update all-cabal-hashes in flake.lock.
+
+  * MANUAL.txt:
+
+    + Clarify comment about table types (#11719).
+    + Small clarification in image section (#11760).
+    + Rewrite "A note on security." Clarify the risks of using
+      pandoc in a web service and explain how to do so more safely.
+      Note some specific vulnerabilities with the pdf-engine `wkhtmltopdf`.
+      This incorporates the suggestions made in #11262 and also
+      benefits from a report by Kai Aizen.
+    + Clarify `native_numbering` extension (#11599).
+    + Include Lua filter to set float attribute on tables.
+    + Clarify expectations for EPUB metadata (#11723).
+    + Improve instructions for specifying EPUB identifier (#11723).
+    + Fix typo (#11720, Scott Talbert).
+
+  * Fix typo in lua-filters.md (#11724, Enrico Spinielli).
+
+  * Revamp `flake.nix` to use `haskell.nix` (#11707).
+    This allows the project to be built using `nix build` and run
+    using `nix run`. @srid deserves credit for most of this.
+    stack.yaml is used as a source of truth for the versions to use,
+    including for git repositories.
+
+  * Change symlink to regular file for COPYING.md in
+    pandoc-cli, pandoc-lua-engine, pandoc-server.
+
+## pandoc 3.10 (2026-06-03)
+
+  * Add `--typst-input` CLI option (#11588). This allows one to
+    pass parameters to typst, which are available at `sys.inputs`,
+    just as `typst` itself does with its `--input` option.
+
+  * Avoid trailing spaces in `--help` output (#11623).
+
+  * Make groff the default pdf-engine for `ms` output (#11558).
+    Formerly it was pdfroff.
+
+  * Set default User-Agent request header to `pandoc/VERSION`.
+    This can be overridden using the `--request-header` option.
+
+  * Markdown reader:
+
+     + Allow grid tables to be indented (#11671, Johan Larsson). Like
+      the other table syntaxes (pipe, simple, and multiline tables)
+      and block-level constructs generally, a grid table may now be
+      indented by up to three spaces and still be recognized as a
+      table. Previously the grid-table parser required the table to
+      begin at the left margin, so an indented grid table was parsed
+      as a paragraph.
+    + Fix calculation of column widths for default columns in grid tables
+      (#11664). This fixes a bug which produced too-narrow columns in some
+      cases.
+    + Don't produce empty Raw element with `--strip-comments` (#11625).
+    + Fix quotes in inline notes (#11613, Andrew Dunning).
+    + Allow spaces inside attributes in super/sub (#11589).
+    + Simplify `checkNotes`, remove dead code
+    + Various small performance optimizations.
+
+  * HTML reader:
+
+    + Parse aside as a Div with class "aside" (instead of using
+      raw HTML) (#11626).
+    + Add "header" class to Divs created from headers.
+
+  * Docx reader:
+
+    + Fix bug in bitmask checking (#8299). This led to some table rows
+      being wrongly considered header rows.
+    + Improve treatment of `tblHeader` element (#8299).
+      If `tblHeader` exists but has `w:val="0"`, then don't consider
+      the element a header.
+    + With `citations` extension, prefer `citation-key` as the key for
+      item data, if it is defined (#11581; cf. #10366, #11567). The `id` key
+      used by Zotero is not exposed by their API and is generally not what
+      is wanted when converting to biblatex.
+    + Don't look to `ext` tags for image extent (#11580).
+      This reverts a change from 7ff1b798c4e6681ef9050899442d80883116573a.
+      The change was mistaken and could cause images to be parsed with
+      the wrong sizes.
+
+  * Man reader:
+
+    + Support `auto_identifiers`, `gfm_auto_identifiers`, and
+      `ascii_identifiers` extensions (#8852, Meher Chaitanya).
+      Section headings parsed from .SH and .SS macros now receive
+      auto-generated id attributes when the extension is enabled (as
+      it is by default). This enables `--toc` to produce working anchor links.
+    + Better handling of `.TP` macro (#11668). We parse these as
+      DefinitionList items, but we previously sometimes stopped prematurely
+      in including material in the definition.  We should include everything
+      until we hit a new indentation-changing macro.
+
+  * Roff reader:
+
+    + Handle `\` line continuation in table cells (#11635).
+
+  * LaTeX reader:
+
+    + Evaluate theorem name when used rather than evaluating it when
+      the `\newtheorem` command is encountered (#11608). It may include
+      macros only defined later.
+    + Put identifier from label on table attributes rather than adding
+      an enclosing Div (#11604).
+
+  * Typst reader:
+
+    + Fix issue parsing figure inside rotate or box (#11598).
+    + Implement "rotate" as pass-through (#11531). Information about the
+      angle is encoded in an attribute of an enclosing span or div.
+
+  * RTF reader:
+
+    + Fix tables parsed as deeply nested tables (#11682).
+
+  * Docx writer:
+
+    + Fix display of paragraph with just inline math (#11674).
+      Word displays a paragraph containing just one inline math
+      element as if it were display math. We don't want that,
+      so we add a zero-width space to defeat this behavior.
+    + Fix FirstParagraph style lost after heading with footnote (#11573).
+    + Fix empty keywords in core document properties (#11666, Sai Asish Y).
+
+  * OpenDocument/ODT writer:
+
+    + Use predefined styles (#9316, #5086, #2747, #3426, #7336).
+      Previously the OpenDocument writer emitted a fresh automatic
+      style (L1..Ln, P1..Pn, T1..Tn) for nearly every list, list-item
+      paragraph, block quote, preformatted block, and inline text
+      style. This commit teaches the writer to reference the
+      predefined styles that LibreOffice ships and that pandoc's
+      reference.odt now exports:
+
+      - Bullet lists use `List_20_1`; ordered lists with default start and
+        decimal format use `Numbering_20_1`.  Non-default ordered lists
+        generate a single named override style (`Pandoc_Numbering_N`)
+        memoised by (ListNumberStyle, ListNumberDelim); a non-default start
+        value with the default format is expressed via `text:start-value`
+        on the `text:list` element instead of a new style.
+      - List-item paragraphs use `List_20_Bullet[_Tight]` and
+        `List_20_Number[_Tight]`.  The Tight variants are pandoc-specific
+        (zero top/bottom margin) and are injected into the user's
+        reference.odt if missing, just like the Skylighting token styles.
+      - Block quotes use the predefined `Quotations` paragraph style
+        directly.  Nested block quotes use a single automatic style that
+        inherits from Quotations and only adds extra margin-left, so a list
+        inside a block quote now inherits its container's indent (#2747).
+      - Preformatted blocks use `Preformatted_20_Text` directly.
+      - Emphasis, Strong, Strikeout, Subscript, Superscript and Code spans
+        use the predefined `Emphasis`, `Strong_20_Emphasis`, `Strikeout`,
+        `Subscript`, `Superscript` and `Source_20_Text` text styles.
+      - `paraStyle`/`paraStyleFromParent` no longer emit a wrapper automatic
+        style when its only attribute would be `parent-style-name`; the
+        parent name is returned directly.
+
+  * EPUB writer:
+
+    + Support multiple EPUB versions for raw content (#11628,
+      nibras shami). This change ensures that raw content marked `epub2`
+      will appear in (only) EPUBv2 output and content marked `epub3` will
+      appear in (only) EPUBv3 output.
+
+  * Typst writer:
+
+    + Add zero-width space before a Span label if otherwise the label
+      doesn't come after anything (#11568). (In this case typst will
+      raise an error.)
+    + Add newline after `#set text` directive (#11583). This ensures that
+      blocks such as lists are parsed correctly after a `set text`.
+
+  * LaTeX writer:
+
+    + Fix `fr-CA` babel language mapping (#11575, Christophe
+      Dervieux). Map fr-CA to `french` instead of deprecated `canadien`.
+      The babel-french package's `canadien.ldf` is deprecated and
+      broken: it never calls `\ldf@finish`, so `\bbl@main@language` is
+      left undefined, causing babel to crash at `\begin{document}`.
+      Since `canadien` was always just an unconditional alias for
+      `french`, use `french` directly.
+
+  * MediaWiki writer:
+
+    + Handle some technically malformed URLs (#11562).
+    + Fix escaping to avoid accidental lists (#11563).
+
+  * Markdown writer:
+
+    + Fix spacing issues with definition lists.
+      - Properly handle the case where the first item is an indented
+        code block (#11542).
+      - Use correct indentation when `four_space_rule` extension is
+        disabled.
+    + Escape `:::` to avoid triggering unintended divs (#11571).
+
+  * Man writer:
+
+   + Don't run together successive definitions in a tight definition list
+     with multiple definitions after a term (#11547).
+
+  * Text.Pandoc.Writers.Shared:
+
+    + `htmlAttrs`: use `data-` prefix when needed (#11680). This now
+      behaves like the HTML writer, adding the `data-` prefix for
+      custom attributes. This will affect, e.g., the mediawiki writer.
+
+  * Text.Pandoc.Error:
+
+    + Display IOError without stack trace (#11676).
+    + Use single quotes around paths and format names (#11645) in
+      displayed messages.
+
+  * Text.Pandoc.App.Opt:
+
+    + Opt has a new field `optTypstInputs` [API change].
+
+  * Text.Pandoc.Options:
+
+    + Change `defaultMathJaxURL` to use MathJax v4 (#11669).
+    + ReaderOptions has a new field `readerTypstInputs` [API change].
+
+  * Text.Pandoc.Citeproc.BibTeX:
+
+    + Prevent wrong combination of `subtitle` and `titleaddon` with
+      `maintitle` (#11677, Amir Dekel). When `maintitle` is present, `subtitle`
+      should not be added to `title`, but only to `volume-title`.
+    + BibLaTeX `inbook` should be CSL `book`, not `chapter` (#11552).
+    + Allow `doi` field in bibtex (input and output) (#11617, Thomas Hodson).
+
+  * Text.Pandoc.Translations:
+
+    + Find lang-script type translations (#11648).
+      E.g. for `zh-Hant-TW` look for (in order) `zh-Hant-TW.yaml`,
+      `zh-Hant.yaml`, `zh.yaml`.
+
+  * Text.Pandoc.Parsing:
+
+    + Various small optimizations.
+    + Fix bug in `extractIdClass` to ensure that both `id` and
+      `class` are stripped from key/value attributes..
+
+  * Text.Pandoc.Shared:
+
+    + Various small optimizations.
+
+  * ODT reference doc: demonstrate predefined styles (310327).
+    This mirrors the demonstration content already present in
+    the Word reference doc.
+
+  * HTML templates:
+
+    + Include pandoc-version in generator meta tag (#11624).
+    + Styles: make screen-only CSS conditional (#11524, Keenan Brock).
+
+  * EPUB templates:
+
+    + Add dir attribute to html element (#11554).
+
+  * LaTeX template: Define `\xmpquote` if not defined (#11528).
+    `\xmpquote` is defined by the hyperref driver hyperxmp; we need a
+    fallback for those who aren't using that.
+
+  * Lua subsystem:
+
+    + Add constructor `pandoc.TableBody`.
+
+  * doc/lua-filters.md: Re-indent definition list items
+    (Albert Krewinkel).
+
+  * wasm/index.js: include filter to embed images for pdf-via-typst.
+    Auto-inject `embed_images` filter for PDF via Typst. Otherwise
+    conversion fails because we can't write the images in a temporary
+    directory in the WASM sandbox. See jgm/pandoc#11584.
+
+  * Fix test suite parallel execution failures (#11566).
+
+  * linux/make_artifacts.sh: add `loong64` support (#11597,
+    Olivier Benz).
+
+  * `bash_completion.tpl`: add `groff` to `--pdf-engine` completions (#11555).
+
+  * MANUAL.txt:
+
+    + Improve description of reference links (#11643).
+    + Update instructions for modifying reference.docx
+      (#11600, Dan Jacobson). Mention LibreOffice as an alternative.
+    + Clarify indentation rules for definition lists (#11542).
+    + Move `--sandbox` to general options.
+    + Reword restrictions on YAML metadata in commonmark (#11561).
+
+  * Bump upper bound for time, tls, aeson.
+
+  * Use latest releases of doclayout, asciidoc, texmath, typst,
+    typst-symbols, pandoc-types, citeproc, commonmark, commonmark-pandoc,
+    commonmark-extensions.
+
+  * Add missing NAME heading to pandoc-lua, pandoc-server man pages (#11634).
+
+## pandoc 3.9.0.2 (2026-03-19)
+
+  * Typst template: fix regression introduced in 3.9.0.1 (#11538).
+
+## pandoc 3.9.0.1 (2026-03-17)
+
+  * WASM GUI:
+
+    + Don't block everything while pandoc.wasm loads.
+    + Fix bug with Unicode filenames (#11447).
+    + Catch errors loading pandoc.
+
+  * Docx reader:
+
+    + Recognize media inside textboxes (#11053, Raymond Berger).
+    + Properly handle media stored with packaged-rooted paths
+      such as `/media` (#11518).  This can be produced by the online version of Word.
+      With this change, media stored at an absolute path will be stored
+      with its original name and not given a SHA1-based name.
+    + Preserve non-textbox content when unwrapping textboxes (#11510, #6893,
+      #11412, #5394, #9633). Treat text inside a textbox containing an image
+      as a figure caption.
+    + Support `w:gridBefore` table row property (#11464, Jan Tojnar).
+
+  * Typst reader:
+
+    + Handle bibliography command (#11460). If this is present, a
+      bibliography section is added to the document and the bibliography
+      paths are added to `bibliography` in the metadata. This sets things
+      up for using `--citeproc`.
+
+  * Textile reader:
+
+    + Handle block content in cells (#11455).
+
+  * LaTeX reader:
+
+    + Support `\footnotemark` and `\footnotetext` (#11450).
+      These commands allow separating the footnote mark from its content, useful
+      in tables, minipages, and other contexts where \footnote cannot be used
+      directly.
+    + Support supertabular environment (#11523, bodigrim).
+
+  * ODT Reader:
+
+    + Fix relative linked images (#11369, Tuong Nguyen Manh).
+    + Recognize `Preformatted_20_Text` style Jan Tojnar
+      This is used by LibreOffice, and we will switch to that as well.
+    + Add block smushing logic (Jan Tojnar).
+    + Support Preformatted Text style (#4841, Jan Tojnar).
+
+  * Markdown reader:
+
+    + Fix bug with `lists_without_preceding_blankline` (#11534).
+
+  * Typst writer:
+
+    + Don't add a carriage return after `\` for hard break (#11446).
+      They are not necessary.  Note that they can still be included
+      if you use `--wrap=preserve` and add a newline in your source document.
+    + Improve handling of data: URIs in images. Instead of using an
+      SVG with a link containing the data URI (the solution of #10460),
+      we can now simply produce a `bytes` object with the requisite bytes.
+      Typst figures out the format automatically.
+    + Fix escaping of quotes (#11463).
+    + Include alt attributes on images (mcanouil).
+    + Properly escape `.` after bracketed argument (#11511).
+
+  * Docx writer:
+
+    + Don't depend on `extractTarget` from Docx reader.
+    + Fix section breaks with `--top-level-division` (#11482, #10578).
+
+  * EPUB writer:
+
+    + Add cover metadata for EPUB3 (#11479). This allows
+      file managers to show cover thumbnails for EPUB3 files as well.
+    + Update allowed values for EPUB3 metadata `identifier.scheme` (#11481,
+      Pascal Wagler).
+
+  * ODT writer:
+
+    + Rename inline source class to match LibreOffice (#3390, Jan Tojnar).
+      Rename the text style we use to represent `Code` inlines from
+      `Source_20_Text` to `Source_Text`. This is the same name LibreOffice
+      Writer uses so it will be recognized by the Character Styles section
+      of the Styles menu.
+    + Remove font size from inline source class (Jan Tojnar). This matches
+      what LibreOffice Writer is doing. Also fixes literals inside
+      headings being too small.
+    + Modernize `Preformatted Text` & `Source Text` styles (Jan Tojnar).
+      Presumably, `font-family-generic` and `font-pitch` will allow to find a
+      replacement on systems that do not have `Courier New`.
+
+  * Markdown writer:
+
+    + Fix rendering of alerts (#11479). We only properly handled the case
+      where the alert started with a paragraph, but it can start with a list
+      or other block type.
+    + Escape literal `&` that would trigger entity (#11490).
+
+  * HTML writer:
+
+    + For revealjs, default `scrollProgress` to `auto` (Christophe Dervieux).
+
+  * PPTX writer:
+
+    + Register content type for embedded fonts (#11492).
+
+  * MediaWiki writer:
+
+    + Use appropriate syntax for external images (#11494).
+      Note that they will only be rendered as images if an option
+      `$wgAllowExternalImages` is enabled in the MediaWiki instance.
+
+  * ICML writer:
+
+    + Support for image object styles (#11498, massifrg).
+      This change allows users to style images in InDesign bysetting the
+      `object-style` attribute in a pandoc Image, which is mapped to the
+      AppliedObjectStyle attribute in the Rectangle element around an Image
+      element in the resulting ICML.
+
+  * JATS writer:
+
+    + Improve representation of Divs (Albert Krewinkel).  The writer now
+      checks if the element used to represent (non-special) Divs has any
+      `<boxed-text>` specific attributes. If it does, the writer keeps
+      wrapping the Div contents in a `<boxed-text>`, as it did before.
+      Otherwise, the writer falls back to the more appropriate `<p>` element
+      or simply unwraps the Div if the wrapping element wouldn't have any
+      attributes. The new behavior gives better semantic results in most cases,
+      as `<boxed-text>` should be used for text that "is outside the flow of the
+      narrative text", which doesn't apply to most divs.
+      "Special" divs, like those used to mark sections, are not
+      affected by this change.
+
+  * Text.Pandoc.Writers.GridTable:
+
+    + Normalize tables (#8102). Previously, if an invalid table was passed to
+      `toTable`, an array index error could be raised. Normalizing the table
+      forces it into a shape that won't allow this error.
+
+  * Lua subsystem (Albert Krewinkel):
+
+    + Add new function `pandoc.types.Sources` (#11441).
+
+  * LaTeX template: properly handle keywords with commas.
+    These need to be put in an `\xmpquote{..}` command. Closes #11528.
+
+  * HTML styles template:  avoid duplicate code selector.
+    Consolidate two clauses. Closes #11484.
+
+  * Revealjs template: fix type rendering of scroll-view options
+    (Christophe Dervieux, #11486).
+
+  * Typst template:
+
+    + Use both place and block for title (Gordon Woodhull).
+      Otherwise the title will be confined to the left column
+    + Put title block in a conditional (#11529). This avoids an
+      empty block for documents that lack metadata information.
+      The empty block causes problems if `#set page` is used, as
+      it will cause a page break.
+
+  * Beamer template: add `logooption` variable (#11452, Sidney Mau).
+
+  * Text.Pandoc.ImageSize:
+
+    + Correctly handle percentage width, height on SVG (#11530).
+      Previously we were getting image size of 0 when a percentage
+      was specified for width or height on SVG.  With this change,
+      we simply ignore these percentages (becaues ImageSize doesn't
+      know the size of the containing element).
+
+  * Re-add `-threaded` to compile options in pandoc-cli.
+
+  * Use released djot, asciidoc, texmath, typst.
+
+  * Allow crypton 1.1, tls 2.2, http-client-tls 0.4.
+
+  * Require auto-update >= 0.2.6 to fix server on macOS (#11488).
+
+  * pandoc-cli.cabal: bump base min bound to 4.18 (same as pandoc).
+
+  * MANUAL.txt:
+
+    + Note that JSON may be used in YAML metadata blocks (#11525).
+    + Update link for ICML in manual.
+    + Fix outdated OPML spec URL in MANUAL.txt (#11504, Peter Briggs).
+
+## pandoc 3.9 (2026-02-03)
+
+  * Add support for compiling pandoc to WASM. (To build, `make
+    pandoc.wasm`.) A stanza in `cabal.project` contains the
+    necessary build modifications. We owe this almost entirely to
+    TerrorJack, who created the original proof of context and
+    came up with the necessary build flags and patches to some
+    dependencies.
+
+    `pandoc.wasm` has almost all the power of regular pandoc. The
+    main limitations is that it operates in a WASM sandbox and thus
+    cannot use HTTP to fetch resources and cannot run system commands.
+    As a result, JSON filters cannot be used, `--embed-resources`
+    works only with resources that have been explicitly provided in
+    the WASM sandbox, and PDFs cannot be produced (since that requires
+    running external commands). However, Lua filters can be used,
+    as long as they do not run system commands.
+
+    A JavaScript bridge module, `wasm/pandoc.js`, is provided; this
+    handles the setup necessary to run `pandoc.wasm` in a browser.
+
+    In addition, a full-featured GUI interface is provided in the
+    `wasm` subdirectory. `make serve` from that directory and it
+    will run locally, or visit <https://pandoc.org/app>.  Note that
+    once the relevant code has been downloaded by the browser, it runs
+    entirely in the browser, and the conversions never touch a server.
+    The GUI was developed in interaction with Claude Code.  This app
+    includes a WASM version of Typst and can produce PDF output via
+    Typst.
+
+  * Defaults files may now be either JSON or YAML (though a `.yaml`
+    extension will still be assumed if the file has no extension).
+    The structure of a JSON defaults file is isomorphic to that of
+    a YAML defaults file.
+
+  * Variable expansion now works even for the `defaults` field of
+    defaults files (#8024, Jacob Larkin).
+
+  * `--extract-media` will now create a zip archive containing the media
+    (instead of a directory) if the path provided has a `.zip` extension.
+
+  * Processing with `--citeproc` is now affected by a
+    `reset-citation-positions` class on headings. When the
+    `reset-citation-positions` class is added to a top-level
+    heading, `--citeproc` will reset position information at that
+    point in the document. This is needed in order to ensure that
+    the first citation in a chapter to a work that has been cited
+    in a previous chapter will not be in abbreviated form.
+
+  * RST reader:
+
+    + Fix definition lists where term ends with `-` (#11323).
+      This reverts some old code giving special treatment to
+      lines ending in hyphens; I don't understand why it was
+      there, because rst2html does not seem to do this.
+
+  * HTML reader:
+
+    + Revert an earlier change that caused style tags in the body
+      to be ignored (#10643, #11246).
+    + Parse inline style elements as RawInline (#10643, #11246).
+
+  * Markdown reader:
+
+    + Fix parsing of inline math (`$...$`) (#11311, benniekiss).
+      Do not allow blank lines before closing `$` delimiter. This brings the
+      parser in line with the documentation.
+    + Allow superscripted spans (#11409). These were being parsed as inline
+      notes. Now we disallow an inline note followed by
+      attributes, as this is almost certainly meant to be a span.
+    + Support `alerts` extension for pandoc markdown (#9716). It is not
+      enabled by default.
+
+  * MediaWiki reader:
+
+    + Add behavior switches support (#11354, Anton Melnikov).
+      They add a field to metadata without producing any text.
+    + Handle non-recognized tags as plain text (#11299).
+    + Better handling of inline tags (#11299). `<mark>`, `<var>`,
+      `<samp>`, and `<kbd>` now produce Code or Span elements with
+      classes, which can be handled by multiple output formats,
+      instead of simply being parsed as raw HTML tags.
+
+  * RTF reader:
+
+    + Ensure a new paragraph on `\pard` (#11361, Tuong Nguyen Manh). New
+      paragraphs may start with `\pard` alone without an explicit paragraph
+      break with `\par` preceding it.
+    + Improve hyperlink parsing more (#10942, Tuong Nguyen Manh).
+      Both the field instruction and its result may be ungrouped.
+    + Fix bug where list items were incorporated into a following table
+      (#11364).
+
+  * ODT reader:
+
+    + Add table row and column spans (#11366, Tuong Nguyen Manh).
+      Parse the number-rows-spanned and number-columns-spanned attributes to
+      create Cells for the Table.
+
+  * DocBook reader:
+
+    + Support "role" attribute (#11255, Yann Trividic). The `role`
+      attribute is parsed and added to Pandoc AST elements, using a
+      wrapper Div if needed.
+    + Omit empty title when not required (#11422).
+      This affects example and sidebar elements.
+    + Fix adding wrong metadata (#11300, Tuong Nguyen Manh). Now
+      keep track of the current element stack to only add metadata
+      if inside an appropriate parent element.
+
+  * DocBook/JATS reader:
+
+    + Don't export surrounding space from inline elements (#11398). Previously
+      we would export leading and trailing space inside elements like
+      emphasis or ulink so they appeared outside the resulting pandoc Inline
+      (Emph or Link). This is not really motivated; DocBook and XML in general
+      treats leading and trailing whitespace in this context as significant.
+
+  * Docx reader:
+
+    + Handle tables without `tblGrid` (#11380).
+    + Look inside v:rect as well as v:shape (#11412).
+
+  * LaTeX reader:
+
+    + Handle more quote macros from fontspec and ngerman babel (#6120).
+
+  * Org reader:
+
+    + Don't include 'example' class when parsing org example blocks (#11339).
+      These are just unmarked code blocks.
+
+  * Texinfo writer:
+
+    + Improve handling of certain code blocks (#11312).
+      MediaWiki, for example, will parse a code block containing
+      formatting as a sequence of Code elements separated by
+      LineBreaks. For this we now use a texinfo example block.
+
+  * Typst writer:
+
+    + Escape hyphens when needed (#11334).
+
+  * HTML writer:
+
+    + Include all classes on highlighted code elements (#11423). Previously,
+      only the language class was included, and the others were dropped.
+    + Slide formats: Make `. . .` pause work in nested blocks (#7201, #7582).
+    + For revealjs, add idiomatic highlight.js support (#11420, Claude Opus 4.5).
+      When using `--syntax-highlighting=idiomatic` with reveal.js output, pandoc
+      now generates HTML compatible with reveal.js's built-in highlight.js plugin:
+      Code blocks use `<pre><code class="language-X">` format.
+      The template loads highlight.js CSS, JS, and RevealHighlight plugin.
+
+  * Markdown writer:
+
+    + Ensure that `\ ` line breaks are used for commonmark.
+    + Use setext for headers containing line breaks for commonmark (#11341).
+    + Allow display math to start/end with space (#11384).
+      This reverts to earlier < 3.7 behavior.
+    + Properly handle tables with footers (#11416).
+
+  * JATS writer:
+
+    + Fix XML output for nested figures (#11362, Albert Krewinkel).
+      Subfigures are now wrapped inside a `<fig-group>` element. Furthermore,
+      figure content that isn't allowed as children of `<fig>` elements, such as
+      raw text, gets wrapped in `<p>` elements to ensure schema-conforming XML.
+
+  * AsciiDoc writer:
+
+    + Use doubled delims in more contexts (#11362). Also escape the `#` character.
+    + Use a span with role for SmallCaps (#11374).
+    + Export spaces inside delimited constructs like emph.
+
+  * Docx writer:
+
+    + Skip directory entries when building media overrides (#11379, You Jiangbin).
+      Pandoc's docx writer was previously adding an `<Override>` for
+      `/word/media/` in `[Content_Types].xml` when the reference doc contains
+      media, which violates OPC rules and causes Word to report corruption.
+    + Refactor the monolithic `writeDocx` into a number of smaller functions
+      (Claude Opus 4.5).
+    + Replace generic XML traversal with direct path navigation (Claude
+      Opus 4.5). Instead of using Data.Generics `everywhere` to traverse the
+      entire XML tree when setting language attributes, navigate directly to
+      the known path `w:docDefaults/w:rPr/w:lang`. This is more efficient and
+      removes the dependency on `Data.Generics`.
+
+  * EPUB writer:
+
+    + Don't use footnote backlinks for EPUBv3. Here we use aside elements,
+      which are popups, and the backlinks are not needed; in some readers
+      they cause a redundant number to appear, since the reader adds a note number.
+
+  * MediaWiki writer:
+
+    + Use Doc Text instead of Text for document construction (with Claude Open 4.5).
+      This refactors the writer to use Text.DocLayout combinators (vcat, hcat,
+      literal, blankline, cr, chomp) for building output, following the pattern
+      used by other text format writers (RST, Markdown, Man). This enables
+      better control over line spacing and paragraph separation.
+    + Improve blank space around div elements (#11417). This is merely cosmetic.
+
+  * PPTX writer:
+
+    + Support notes field in metadata for title slide (#5844, Chris Callison-Burch).
+      This adds support for a `notes` field in the YAML metadata block that will
+      be used as speaker notes for the title slide in PowerPoint output.
+      Previously, there was no way to add speaker notes to the title slide since
+      it is generated from metadata rather than from content blocks.
+
+  * LaTeX writer:
+
+    + Add PDF standard support via DocumentMetadata (#11407, Gordon Woodhull
+      with Claude Opus 4.5). The `pdfstandard` variable can be
+      used to specify PDF standards (PDF/A, PDF/X, PDF/UA) in
+      LaTeX output. This uses LaTeX's `\DocumentMetadata`
+      command, which requires LuaLaTeX. PDF version requirements
+      are automatically inferred, but can be explicitly overridden.
+      Automatic tagging is added for standards that require it.
+
+  * Typst template:
+
+    + Fix keywords usage. (#11317, har7an).
+    + Disable hyphenation for title, subtitle (#11375).
+    + Improve accessibility of definition lists (#11436). Before this
+      change, our show rule produced an error when typst was run with
+      `--pdf-standard=ua1`.
+
+  * HTML5 template:
+
+    + Conditionally include lang attribute, instead of providing
+      it with an empty value.
+
+  * JATS template:
+
+    + Fix author prefix placeholder (#11381, Christophe Dervieux).
+
+  * Text.Pandoc.Citeproc:
+
+    + Fix biblatex parsing of `@commentary` entries (#11322).
+    + Fix typo affecting `jurisdiction` biblatex type (#11321).
+    + Avoid adding an extra space at the beginning of a Cite.
+
+  * Text.Pandoc.Shared:
+
+    + Export `hasLineBreaks` [API change]. This was formerly
+      defined in the DocBook writer but more generally useful.
+
+  * Text.Pandoc.PDF:
+
+    + Add `SOURCE_DATE_EPOCH` to verbose environment variable info.
+
+  * Text.Pandoc.Class:
+
+    + Factor out `openURL` into Text.Pandoc.Class.IO.HTTP (unexported module).
+
+  * Lua subsystem (Albert Krewinkel):
+
+    + Mark readers and writers with their types (#11367). The
+      `pandoc.readers` and `pandoc.writers` maps now have string values
+      instead of boolean values. The string signals the type of the
+      reader/writer, `"text"` for TextReader/TextWriter and `"bytestring"`
+      for ByteStringReader/ByteStringWriter.
+    + Support equallity checks of LogMessage objects.
+    + Add function `pandoc.with_state` (#10859). The function allows
+      to run a callback with a modified pandoc state. This provides
+      the ability to temporarily modify the resource path, the user
+      data directory, and the HTTP request headers.
+    + Let `pandoc.with_state` error on unknown options (#11376).
+    + Add function `pandoc.utils.documentation` (#10999).
+      This is now used to generate much of the Lua API documentation.
+
+  * Text.Pandoc.App:
+
+    + Remove redundant check for asciidoc in UnknownReader.
+
+  * Text.Pandoc.Logging:
+
+    + Add `pretty` field to ToJSON instance for LogMessage.
+      This just reproduces the output of `logMessage`, for convenience for those
+      who are using the JSON output outside of Haskell.
+
+  * Text.Pandoc.Error:
+
+    + Change PandocHttpError constructor to take a Text instead of an
+      HttpException as the second argument (see #10980) [API change]
+      Motivation: exposing HttpException in the public API makes it
+      difficult to provide a version of pandoc that can be compiled
+      to wasm, which currently can't handle the network libraries.
+    + Define `displayException` for PandocError. This is a behavior change,
+      not an API change, since there was already a definition that defaulted
+      to using Show. The change here is that we use `renderError` for
+      a more human-readable version.
+
+  * Drop support for compilation with GHC versions < 9.6.
+
+  * Use released citeproc 0.13, djot 0.1.3, skylighting-format-blaze-html
+    0.1.2 (see #11423), texmath 0.13.1, asciidoc 0.1.0.1, typst-0.9,
+    hslua 2.5.
+
+  * Add `-Wno-deriving-typeble` to cabal ghc-options for ghc >= 9.12.
+
+  * Add `http` cabal flag (#10980). This allows pandoc to be
+    compiled without support for making HTTP requests, which is
+    useful when WASM is the target.
+
+  * pandoc-lua-engine has a new build flag `repl`, allowing support
+    for the Lua repl to be disabled for the wasm build.
+
+  * We now sign Windows artifacts with a code signing
+    certificate provided by SignPath.
+
+  * Mention Excel in cabal description.
+
+  * Makefile: remove some obsolete targets.
+
+  * MANUAL.txt:
+
+    + Fix typo about `--chunk-template` (#11358, Albert Lei).
+    + Fix link for bbcode_steam (#11389).
+    + Small rewrite of syntax-highlighting info.
+    + Fix defaults.yaml example for `wrap`.
+
+  * Fix a few mistakes in the contributing docs. (#11318, har7an).
+
+  * Fix a couple small errors in `doc/lua-filters.md`,
+    `doc/custom-writers.md`, and `doc/custom-readers.md`
+    (#11408, #11388).
+
+## pandoc 3.8.3 (2025-12-01)
+
+  * Add `asciidoc` as an input format (#1456).
+
+  * Add `xlsx` (Microsoft Excel) as an input format (Anton Antich).
+    Each worksheet turns into a section containing a table.
+
+  * Add `pptx` (PowerPoint) as new input format (Anton Antich).
+
+  * Add `bbcode` as a new output format (#11242, reptee). Several variants
+    of BBCode are also supported: `bbcode_fluxbb` (FluxBB), `bbcode_phpbb`
+    (phpBB), `bbcode_steam` (Hubzilla), `bbcode_hubzilla` (Hubzilla),
+    and `bbcode_xenforo` (xenForo).
+
+  * New exported module Text.Pandoc.Readers.AsciiDoc,
+    exporting `readAsciiDoc` [API change].
+
+  * New module `Text.Pandoc.Readers.Pptx`,
+    exporting `readPptx` (Anton Antich) [API change].
+
+  * New module `Text.Pandoc.Readers.Xlsx`,
+    exporting `readXlsx` (Anton Antich) [API change].
+
+  * LaTeX reader:
+
+    + Revert `\linebreak` as LineBreak (#11272). `\linebreak` is more
+      of a hint, it shouldn't produce a hard break.
+    + Better handling of `\makeatletter` in parsing raw LaTeX (#11270).
+    + Fix spurious paragraph breaks in math environments (#11265,
+      Emmanuel Ferdman). Previously, a math environment with extra
+      space before the `\end` would get rendered with a blank line,
+      which LaTeX treats as a paragraph break.
+    + Change type on `rawLaTeXParser` in Text.Pandoc.LaTeX.Parsing.
+      The preparser doesn't need to return a value.
+    + Fix `rawTeXParser` (#11253).  Make macro expansion in raw LaTeX
+      depend on the setting of the `latex_macros` extension.  Previously
+      macros were always expanded, even in raw TeX in markdown. In
+      addition, there was previously a bug that caused content to be
+      garbled in certain cases.
+    + Handle `ifstrequal` at a lower level, like the other `if`
+      commands (#11253).
+    + Move `ifstrequal`, `iftoggle`, etc., which were misplaced in
+      `environments`, to `blockCommands`, so these commands work properly.
+
+  * Docx reader:
+
+    + Handle REF link instruction (#11296, Ezwal).
+    + Check recursively for caption styles (Albert Krewinkel).
+      The docx reader uses caption styles to identify figures and
+      captioned tables. It now checks for known caption styles in the
+      full styles hierarchy of a paragraph instead of just checking
+      the style directly. This allows to recognize caption styles that
+      are built on top of the basic *caption* style, as is sometimes
+      the case in sophisticated styles.
+
+  * Markdown reader:
+
+    + Fix performance issue in links with `'` (#10880).
+
+  * Typst reader:
+
+    + Handle document metadata and `#title` (jgm/typst-hs#80).
+      Note that previously, the typst reader never returned document
+      metadata.  Now it does, even if the typst document does not contain
+      a `#title` function that would result in actually printing the
+      title block.
+
+  * Djot reader:
+
+    + Add Space elements (#11250). Previously we just got big
+      Str elements with spaces included. But many pandoc writers
+      assume that breakable spaces will be Space elements, and this
+      is also required for automatic wrapping.
+
+  * RST reader:
+
+    + Correctly handle intraword emphasis (#11309).
+
+  * Text.Pandoc.Readers:
+
+    + Export `readAsciiDoc`, `readXlsx`, `readPptx` [API change].
+
+  * New module Text.Pandoc.Writers.BBCode, exporting
+    `writeBBCode`,  `writeBBCodeSteam`, `writeBBCodeFluxBB`,
+    `writeBBCodePhpBB`, `writeBBCodeHubzilla`, `writeBBCodeXenforo`
+    [API change].
+
+  * LaTeX writer:
+
+    + Make level 1-3 headings work inside blockquotes (#11281, James Barlow).
+    + Remove `split` from list of math environments (#11274).
+    + Improve handling of math environments in tex math (#11266).
+
+  * HTML writer:
+
+    + Add reveal.js `scroll` and `scrollSnap` options to writer and
+      template (#10052, Asliddinbek Azizovich).
+    + Use 'defer' when including mathjax script, as recommended in
+      MathJax docs (#11292).
+
+  * ANSI writer:
+
+    + Apply row spans in tables (#10149, Tuong Nguyen Manh).
+      The ANSI writer is now able to keep track of row spans and apply
+      them in rows.
+
+  * Pptx writer:
+
+    + Handle reference doc without slides (#7536, Tuong Nguyen Manh).
+
+  * AsciiDoc writer:
+
+    + Add more table features (#11267, Tuong Nguyen Manh):
+      Row span and column span, footer row, individual horizontal
+      cell alignment.
+
+  * Typst template:
+
+    + Fix font for compatibility with typst 0.14, which doesn't
+      permit an empty array for `font` (#11238).
+    + Re-add `columns` to typst template (#11259), fixing a
+      pandoc 3.8 regression.
+    + Fix syntax for bibliography inclusion (#11233, Mickaël Canouil).
+      Previously the syntax was wrong when multiple bibliography files
+      were specified. Typst expects an array.
+
+  * Text.Pandoc.Writers:
+
+    + Export `writeBBCode`,  `writeBBCodeSteam`, `writeBBCodeFluxBB`,
+      `writeBBCodePhpBB`, `writeBBCodeHubzilla`, `writeBBCodeXenforo`
+      [API change].
+
+  * Text.Pandoc.Writers.Shared:
+
+    + Add functions `insertCurrentSpansAtColumn`, `takePreviousSpansAtColumn`
+      and `decrementTrailingRowSpans` for applying and keeping track of
+      RowSpans over multiple rows (#10149, Tuong Nguyen Manh). [API change]
+
+  * Text.Pandoc.Logging:
+
+    + Change message for missing HTML title warning (#11307). Suggest
+      setting the `pagetitle` variable instead of setting `title` in metadata.
+
+  * Lua subsystem:
+
+    + Preserve common state of custom Lua readers (Albert Krewinkel).
+      The common state is transferred to Lua when calling a custom Lua
+      reader, and is now also transferred back after the reader has
+      finished. This ensures that info messages, warnings, and
+      mediabag entries are available to the main program and all
+      subsequent processing steps.
+
+  * Text.Pandoc.PDF:
+
+    + Avoid converting SVG to PDF when non-TeX PDF engine is used (#11275).
+      This fixes a 3.8 regression, which caused documents with SVGs to
+      raise an error when converted to PDF using WeasyPrint.
+    + Fix a 3.8 regression with typst and smart quotes (#11256).
+      Before 3.8, the default behavior when producing a PDF `-t typst`
+      was to produce smart quotes according to typst's defaults.
+      (This could be defeated by specifying `-t typst-smart`.)
+      This behavior broke in 3.8 because of a change to Text.Pandoc.PDF.
+      This change caused `smart` to be disabled for all formats when
+      producing PDFs, when before it was only disable for TeX-based
+      formats (to avoid bad ligatures). This commit restores the old
+      behavior. Possibly the regression also other affects other
+      non-TeX formats, e.g. HTML.
+
+  * Text.Pandoc.Shared:
+
+    + Add functions `allRowsEmpty` and `tableBodiesToRows` from the
+      RST writer for reuse in other writers. (Tuong Nguyen Manh) [API
+      change].
+
+  * Text.Pandoc.Citeproc:
+
+    + Allow formatting in locator to be transmitted to citeproc.
+      We do this indirectly, by rendering the formatting using the
+      HTML tags that citeproc recognizes.  Fixes jgm/citeproc#68
+      and jgm/citeproc#163. Note that formatting is only possible for
+      locators given in the explicit form, surrounded by curly braces.
+      It won't work for implicit locators, since these expect
+      number-like expressions.
+
+  * New non-exported module Text.Pandoc.Readers.OOXML.Shared
+    containing functions factored out from
+    Text.Pandoc.Readers.Docx.Util (Anton Antich).
+
+  * Tests: The common file `nativeDiff` has been extracted from
+    the Docx and Pptx text files and put in Tests.Helpers.
+
+  * Use asciidoc 0.1, djot 0.1.2.4, texmath 0.13.0.2, typst 0.8.1,
+    citeproc 0.12.
+
+  * MANUAL.txt:
+
+    + Improve `implicit_figure` documentation (#11082).
+    + Give both forms of options when referring to them (#11306).
+
+  * Update INSTALL.md (#11271).
+
+## pandoc 3.8.2.1 (2025-10-20)
+
+  * HTML reader: allow blank space between open and close `iframe`.
+
+  * RTF reader: improve hyperlink parsing (#11211).
+
+  * Org reader:
+
+    + Parse parameter lists on unknown blocks (#11188, Albert
+      Krewinkel). The reader tries to parse the rest of the opening
+      line of a block, e.g., `#+begin_myblock …`, as a parameters
+      list. It first assumes that the parameters are in lisp-style
+      (`:key value`), then alternatively tries to read python-style
+      key-value pairs (`key=value`) and falls back to reading the
+      entire remaining line as a single `parameter` attribute.
+    + Add support for dynamic blocks.
+
+  * Docx writer: properly handle nested comment spans (#8189, #6959,
+    mourino).
+
+  * RST writer: Don't use simple tables with RowSpans (#11214,
+    Tuong Nguyen Manh).
+
+  * Typst writer: Escape open paren after non-space (#11210).
+    This fixes an issue that occurs if an open paren comes
+    right after e.g. `#strong[test]`.
+
+  * Typst template: ensure that title block is properly centered (#11221).
+
+  * LaTeX writer/template: small fix for unnumbered tables for
+    compatibility with older LaTeX installations (#11201).
+    Thanks to @priiduonu for the solution.
+
+  * MANUAL.txt: Fixed missing backtick (#11209, FoxChillz).
+
+  * Correct anchor references to `pandoc.text` module documentation (#11111,
+    Emmanuel Ferdman).
+
+  * Fixed golden test regeneration in Docx reader test.
+
+  * Allow unicode-data 0.8.
+
+  * Use citeproc 0.11. This fixes a significant performance
+    regression in pandoc 3.8, which was due to a rewrite of the
+    default chicago-author-date.csl file. Performance with `--citeproc`
+    is now on par with what we had in pandoc 3.7, even with the
+    revised Chicago styles.
+
+## pandoc 3.8.2 (2025-10-05)
+
+  * Markdown reader/writer: implement new `table_attributes` extension
+    (#10884). When `table_attributes` is enabled (as it is by default for
+    pandoc's Markdown), attributes can be attached to a table by
+    including them at the end of the caption. Previously the writer
+    would emit an identifier in this position, but the reader didn't
+    handle it. Now arbitrary attributes are allowed, and they work in
+    both the reader and writer.
+
+  * Typst writer: don't add superfluous semicolons (#11196).
+    Previously we added semicolons after inline commands not
+    followed by spaces, but mainly this was to deal with one issue:
+    the presence of a semicolon after an inline command, which
+    would be swallowed as a command separator (#9252).
+    This commits adopts an approach that should avoid so many
+    superfluous semicolons: it escapes semicolons that might come
+    right after a command.
+
+  * Typst template: fix 3.8 regression in which links disappear
+    (#11194). A template change in 3.8 added a show rule for links which
+    causes them to disappear except in special cases.
+
+  * Text.Pandoc.Parsing: rewrite `oneOfStrings` more efficiently.
+
+  * LaTeX writer: Fix strikeout in links (#11192, Tuong Nguyen Manh).
+    As in #1294 `\url` and `\href` need to be protected
+    inside an mbox for `soul` commands.
+
+  * Text.Pandoc.Extensions: Add `Ext_table_attributes` constructor for
+    `Extension` [API change].
+
+  * Use released texmath 0.13.0.1.
+
+  * Update FSF contact information in COPYING (#11183, Bensun Muite).
+
+  * MANUAL.txt: remove some redundancy (#11178, Reuben Thomas).
+
+## pandoc 3.8.1 (2025-09-29)
+
+  * New output format `vimdoc` (Vim documentation format) (#11132, reptee).
+
+    + [API change] Added module Text.Pandoc.Writers.Vimdoc, exporting
+      `writeVimdoc`.
+
+  * Markdown reader:
+
+    + Improve superscript/subscript/inline note parsing (#8652).
+      We do not allow inline notes to be followed by `(` or `[`.
+      Otherwise, we parse inline notes before superscripts.
+      Also, the sub/superscript parsers have been adjusted so that they
+      really exclude unescaped spaces (as they did not before, when the
+      spaces occurred in nested inlines).
+    + Fix simple table alignment (#11136, Tuong Nguyen Manh). Take wide
+      characters into account when determining the alignment.
+
+  * LaTeX reader:
+
+    + Ignore `\pandocbounded` (#11140).
+
+  * XML reader:
+
+    + Parse `<MetaString>` (#11137, massifrg).
+
+  * Typst reader:
+
+    + Add support for reading typst pagebreak (#11101, Raymond Berger).
+      The pagebreak is parsed as a HorizontalRule inside a wrapper Div
+      with class `page-break`.
+
+  * Docx reader:
+
+    + Handle figures in indented paragraphs (#11028).
+    + Change default for textwidth. This should only be used if `sectPr`
+      is not found.
+    + Properly calculate table column widths (#9837, #11147).
+      Previously we assumed that every table took up the full text
+      width. Now we read the text width from the document's `sectPr`.
+    + Use Tasty.Golden for Docx reader tests. This way we can update
+      them with `--accept`.
+
+  * RST reader:
+
+    + Fix regression in simple table parsing (#11150).
+    + SkippedContent warning if table directive contains
+      non-tabular content.
+    + Simple tables: leading space in a cell should not cause the contents
+      to be parsed as a block quote (#11146).
+    + Parse `:alt:` on figure (#11140). Also give a better default if
+      `alt` is not specified, using the stringified caption rather
+      than the filename.
+    + Support col spans for simple tables (Tuong Nguyen Manh).
+
+  * Markdown writer:
+
+    + Improve handling of implicit figures (#11140).
+      Allow implicit figures when alt text differs from caption
+      (in this case, we use an image attribute to add the alt).
+    + Use approximate pipe tables when it's the only option (#11128).
+      If we have a table with row/colspans that can rendered as an
+      approximate pipe table (without row/colspans), and no other table
+      format is enabled that could render the table, we fall back to
+      an "approximate" pipe table, with no row/colspans.
+
+  * RST writer:
+
+    + Ensure blank line before directives (#11162).
+    + Add col spans for simple tables (#10127, Tuong Nguyen Manh).
+
+  * OpenDocument writer:
+
+    + Add missing table elements (#10002, Tuong Nguyen Manh).
+      Add missing header rows after the first one,
+      footer rows as well as TableBody header rows.
+
+  * Docx writer:
+
+    + Fix regression (from 3.8) in highlighted code (#11156).
+
+  * Powerpoint writer:
+
+    + Handle single column (Tuong Nguyen Manh).
+
+  * Typst writer:
+
+    + Fix syntax highlighting (#11171, completes #10525).
+      Previously the native typst highlighting was always used, regardless
+      of the setting of `--syntax-highlighting`. With this change,
+      `--syntax-highlighting=none` and `--syntax-highlighting=<stylename>`
+      (with skylighting style) will work.
+
+  * LaTeX writer:
+
+    + Make beamer footnotes compatible with pauses (#5954).
+      Previously they would appear before the content to which
+      the note was attached, when there were pauses in a slide.
+    + Avoid `\_` in bibliography variable (#11152).
+    + Ensure that unlabelled tables don't increment counter (#11141).
+    + Protect VERB in caption (#11139, Tuong Nguyen Manh).
+    + Don't add links to TOC (#11124, Albert Krewinkel).
+    + Fix strikeouts in beamer title (#11168, Tuong Nguyen Manh).
+
+  * LaTeX template: Add `shorthands` variable for LaTeX output
+    (#11160). If true, pandoc will allow language-specific shorthands
+    when loading babel. (This is helpful, for example, in getting
+    proper spacing around French punctuation.)
+
+  * epub.css: Remove coloring for `a, a:visiting` (#11174).
+    This was causing links in iOS books app not to be distinguished in
+    any way (since underlining is not used there).
+
+  * Text.Pandoc.Parsing:
+
+    + [API chage] (Tuong Nguyen Manh). New functions `tableWithSpans`,
+      `tableWithSpans'`, `toTableComponentsWithSpans` and
+      `toTableComponentsWithSpans'` take a list of lists of
+      (Blocks, RowSpan, ColSpan) to parse a Table with different RowSpan and
+      ColSpan values accordingly. New helper functions `singleRowSpans` and
+      `singleColumnSpans` help set all RowSpans or ColSpans to be 1 in case
+      the table format only allows setting one or the other.
+
+  * Text.Pandoc.Class:
+
+    + Let `fetchItem` fail if the HTTP request is not
+      successful (Albert Krewinkel). HTTP requests that don't return a 200
+      error code are now treated as an error. This ensures that a warning is
+      triggered when using `--embed-resources` or `--extract-media`.
+
+  * Text.Pandoc.Writers.Shared:
+
+    + Add new function `removeLinks` [API change] (Albert Krewinkel).
+      The function converts links to spans. It is used, for example, to avoid
+      nested links. The HTML writer used to put the description of nested links
+      into small caps, but uses a simple *span* now.
+
+  * Text.Pandoc.Highlighting: export typst functions
+    [API change]. New exported functions `formatTypstBlock`,
+    `formatTypstInline`, `styleToTypst`.
+
+  * Text.Pandoc.XML:
+
+    + Add `fetchpriority` to list of HTML attributes (#11176).
+
+  * Allow unicode-data 0.7.
+
+  * Use released djot 0.1.2.3. Fixes a bug in which indentation
+    was swallowed in a code block inside a blockquote.
+
+
+## pandoc 3.8 (2025-09-06)
+
+  * Add a new input and output format `xml`, exactly representing a Pandoc
+    AST and isomorphic to the existing `native` and `json` formats (massifrg).
+    XML schemas for validation can be found in `tools/pandoc-xml.*`.
+    The format is documented in `doc/xml.md`. Pandoc now defaults to this
+    reader and writer when the `.xml` extension is used.
+
+    Two new exported modules are added [API change]:
+    Text.Pandoc.Readers.XML, exporting `readXML`, and
+    Text.Pandoc.Writers.XML, exporting `writeXML`.
+    A new unexported module Text.Pandoc.XMLFormat is also added.
+
+  * Add a new command line option `--syntax-highlighting`; this takes
+    the values `none`, `default`, `idiomatic`, a style name, or a path to a
+    theme file. It replaces the `--no-highlighting`, `--highlighting-style`,
+    and `--listings` options, which will still work but with a deprecation
+    warning. (Albert Krewinkel)
+
+  * Create directory of output file if it doesn't exist (#11040).
+
+  * Update `--version` copyright dates (#10961), and use a hardcoded
+    string "pandoc" for the program name in `--version`, per GNU
+    guidelines.
+
+  * Add `smart_quotes` and `special_strings` extensions (Albert Krewinkel).
+    Currently these only affect `org`. Org mode makes a distinction between
+    smart parsing of quotes, and smart parsing of special strings like `...`.
+    The finer grained control over these features is necessary to truthfully
+    reproduce Emacs Org mode behavior. Special strings are enabled by default,
+    while smart quotes are disabled.
+
+  * Remove the old `compact_definition_lists` extension. This was
+    neded to preserve backwards compatibility after pandoc 1.12
+    was released, but at this point we can get rid of it.
+
+  * Make `-t chunkedhtml -o -` output to stdout (as documented), rather
+    than creating a directory called `-` (#11068).
+
+  * RST reader: Support multiple header rows (#10338, TuongNM).
+
+  * LaTeX reader:
+
+    + Support soft hyphens (Albert Krewinkel).
+    + Parse `\minisec` as unlisted level 6 headings (#10635, Albert Krewinkel).
+    + Support `\ifmmode` (#10915).
+    + Change handling of math environments (#9711, #9296).
+      Certain environments in LaTeX will trigger math mode and can't
+      occur within math mode: e.g., `align` or `equation`.  Previously
+      we "downshifted" these, parsing an `align` environment as a
+      Math element with `aligned`, and an `equation` environment as a
+      regular display math element.  With this shift, we put these in
+      Math inlines but retain the original environments.
+      texmath and MathJax both handle these environments well.
+
+  * Typst reader:
+
+    + Fix addition of image path prefix to use posix separator.
+    + Properly resolve image paths in included files (#11090).
+    + Handle inline-level show rules on block content (#11017).
+      Typst allows things like `smallcaps` to be applied to block-level
+      content like headings.  This produces a type mismatch in pandoc,
+      so before processing the output of typst-hs, we transform it,
+      pulling the block-level elements outside of the inline-level
+      elements.
+
+  * Org reader:
+
+    + Improve sub- and superscript parsing (Albert Krewinkel).
+      Sub- and superscript must be preceded by a string in Org mode. Some text
+      preceded by space or at the start of a paragraph was previously parsed
+      incorrectly as sub- or superscript.
+    + Allow "greater block" names to contain any non-space char (#4287,
+      Albert Krewinkel).
+    + Accept quoted values as argument values (#8869, Albert Krewinkel).
+    + Recognize "fast access" characters in TODO state definitions
+      (#10990, Ryan Gibb).
+    + Improve org-cite parsing: Handle global prefix and suffix properly.
+      Use all and only the styles mentioned in oc-basic.el.
+      Allow space after `;`.
+
+  * HTML reader:
+
+    + Don't drop the initial newline in a `pre` element (#11064).
+
+  * DocBook reader:
+
+    + Add rowspan support (#10981, Sean Soon).
+    + Be sensitive to startingnumber attribute on ordered lists (#10912).
+
+  * POD reader:
+
+    + Fix named entity lookup (#11015, Evan Silberman).
+
+  * Man reader:
+
+    + Support header and footer reader (Sean Soon).
+
+  * Markdown reader:
+
+    + Don't confuse a span after an author-in-text citation with a
+      locator.  E.g. `@foo [test]{.bar}`.
+      See https://github.com/jgm/pandoc/issues/9080#issuecomment-3221689892.
+    + Make definition lists behave like other lists (#10889).
+      If the `four_space_rule` extension is not enabled,
+      figure out the indentation needed for child blocks dynamically,
+      by looking at the first nonspace content after the `:` marker.
+      Previously the four-space rule was always obeyed.
+    + Fix tight/loose detection for definition lists, to conform to
+      the documentation.
+
+  * ODT reader:
+
+    + Support `table-header-rows` (Tuong Nguyen Manh).
+
+  * Docx reader:
+
+    + Don't add highlighting if highlight color is "none" (#10900).
+    + Handle strict OpenXML as well as transitional (#7691).
+    + Fix `stringToInteger` (#9184). It previously converted things like
+      `11ccc` to an integer; now it requires that the whole string be parsable
+      as an integer.
+    + Improve handling of AlternateContent. This fixes handling of
+      one representation of emojis in Word (#11113).
+
+  * LaTeX writer:
+
+    + Control figure placement with attribute (#10369, Sean Soon).
+      If a `latex-placement` attribute is present on a figure, it will be used
+      as the optional positioning hint in LaTeX (e.g. `ht`). With implicit
+      figures, `latex-placement` will be added to the figure (and removed from
+      the image) if it is present on the image.
+    + Include cancel package only if there is math that contains `\cancel`,
+      `\bcancel`, or `\xcancel`.
+    + Add braces around comments in `title-meta` (#10501). This is needed to
+      prevent PDFs from interpreting this as a sequence of titles.
+    + Set `pdf-trailer-id` if `SOURCE_DATE_EPOCH` envvar is set (#6539, Albert
+      Krewinkel). The `SOURCE_DATE_EPOCH` environment variable is used to trigger
+      reproducible PDF compilation, i.e., PDFs that are identical down to the
+      byte level for repeated runs.
+    + Be more conservative about using `\url` (#8802). We only use it when the
+      URL is all ASCII, since the `\url` macro causes problems when used with
+      some non-ASCII characters.
+    + Support soft hyphens (Albert Krewinkel).
+    + Change handling of math environments (#9711, #9296).
+      When certain math environments (e.g. `align`) are found in Math
+      elements, we emit them "raw" instead of putting them in `$..$`.
+
+  * Typst writer:
+
+    + Check `XID_Continue` in identifiers (Tuong Nguyen Manh).
+    + Add escapes to prevent inadvertent lists due to automatic wrapping
+      (#10047). Also simplify existing code that was meant to do this.
+    + Add parentheses around typst-native year-only citations (#11044).
+    + Add native Typst support for `nocite` (#10680, Albert Krewinkel).
+      The `nocite` metadata field can now be used to supply
+      additional citations that don't appear in the text, just as with citeproc
+      and LaTeX's bibtex and natbib.
+    + Set `lang` attribute in Divs (#10965).
+    + Rename `numbering` variable to `section-numbering` (Albert Krewinkel).
+      This is the name expected by the default template.
+    + Add support for custom and/or translated "Abstract" titles (Albert
+      Krewinkel, #9724).
+
+  * Org writer:
+
+    + Don't wrap link descriptions (#9000). Org doesn't reliable display
+      these as links if they have hard breaks.
+    + Disable smart quotes by default (Albert Krewinkel).
+
+  * Markdown writer:
+
+    + Better handling of pandoc-generated code blocks (#10926).
+      Omit the wrapper sourceCode divs added by pandoc around code blocks.
+      More intelligently identify which class to use for the one class
+      allowed in GFM code blocks.  If there is a class of form `language-X`,
+      use `X`; otherwise use the first class other than `sourceCode`.
+    + Use fenced divs even with empty attributes (#10955, Carlos Scheidegger).
+      Previously fenced divs were not used in this case, causing the writer to
+      fall back to raw HTML.
+    + Match indents in definition items (#10890, Albert Krewinkel).
+      Previously, the first line of a definition details item always used a
+      colon and three spaces instead of respecting the tab-stop setting, which
+      could lead to round-tripping issues. Likewise, the indentation of
+      continuation paragraphs in definition lists now matches the
+      two-characters leader of the first line for Markua output.
+
+  * DocBook writer:
+
+    + Use `startingnumber` instead of `override` for start numbers on ordered
+      lists (#10912).
+
+  * ANSI writer:
+
+    + Make `--wrap=none` work properly (#10898).
+
+  * Djot writer:
+
+    + Fix duplicate attributes before section headings (#10984).
+
+  * Docx writer:
+
+    + Ensure that documents don't start with a section separator
+      (#10578, Albert Krewinkel). Any leading section separator is removed from
+      the result.
+
+  * HTML writer:
+
+    + Unwrap "wrapper" divs (#11014). Some of the readers (e.g. djot) add
+      "wrapper" divs to hold attributes for elements that have no slot for
+      attributes in the pandoc AST. The HTML reader now "unwraps"
+      these wrappers so that the attributes go on the intended elements.
+
+  * Asciidoc writer:
+
+    + Handle lists with sublists following continuations (#11006).
+      These require an additional blank line in some cases.
+
+  * HTML styles template: prefix default styles with informative CSS comment
+    (Albert Krewinkel, #8819).
+
+  * Org template: add `#+options` lines if necessary (Albert Krewinkel).
+    The default template now adds `#+options` lines if non-default settings
+    are used for the `smart_quotes` and `special_strings` extensions.
+
+  * LaTeX template:
+
+    + Don't emit empty `linkcolor=` in hypersetup (#11098).
+    + Add RTL support for LuaTeX engine (Reuben Thomas).
+
+  * Typst template:
+
+    + Add several new variables (Christopher T. Kenny, #9956):
+      `thanks`, `abstract-title`, `linestretch`, `mathfont`, `codefont`,
+      `linkcolor`, `filecolor`, `citecolor`.
+
+  * `reference.docx`:
+
+    + Don't left-align table header row (R. N. West, #11019).
+    + Update East Asia font theme in `styles.xml` to `minorEastAsia` (TomBen).
+    + Update language settings in `styles.xml` for East Asia to Simplified
+      Chinese (TomBen).
+
+  * Text.Pandoc.PDF:
+
+    + `makePDF`: automatically embed resources from media bag in HTML
+      before trying to convert it with weasyprint, etc. (#11099).
+      This will give better results when converting from formats like docx.
+    + Use `utf8ToText` for LaTeX log messages.
+    + Make images from MediaBag available in tmp dir for every PDF engine,
+      not just LaTeX/ConTeXt (#10911).
+    + Improve error readability when pdf-engine is not supported (Albert
+      Krewinkel). Each supported engine is now printed on a line of its own.
+    + Allow `pdflatex-dev` and `lualatex-dev` as PDF engines (#10991, Albert
+      Krewinkel). These are the development versions of the LaTeX binaries;
+      installable, e.g., with `tlmgr install latex-base-dev`.
+    + Clean up `makePDF` (Albert Krewinkel).
+    + Avoid encoding errors when reading LaTeX logs (#10954).
+
+  * Text.Pandoc.Readers:
+
+    + Raise unknown reader error for `ods`, `odp`, `odf`, `xls`,
+      `xslx`, `zip` extensions.
+
+  * Text.Pandoc.App:
+
+    + Recognize binary signatures and fail early (Repetitive). Fail early when
+      receiving binary input with recognized signature: zip[-based], including
+      OpenDocument and Microsoft formats, PDF, CFBF-based (old Microsoft formats
+      including .doc and .xls), DjVu.
+    + Remove code duplication around version info.
+      Text.Pandoc.App.CommandLineOptions and `pandoc-cli/src/pandoc.hs`
+      had similar code for generating version information.
+      To avoid duplication, we now export `versionInfo` from
+      Text.Pandoc.App [API change]. This function has three parameters that can
+      be filled in when it is called by `pandoc-cli`.
+
+  * Text.Pandoc.Parsing:
+
+    + `tableWith` and `tableWith'` now return a list of lists of Blocks, rather
+      than a list of Blocks, for the header rows, allowing for multiple header
+      rows [API change] (#10338, TuongNM).
+
+  * Text.Pandoc.Citeproc:
+
+    + Don't move footnotes around em-dashes (#11046).
+    + Allow `--citeproc` to put the bibliography in a Div with id `refs`
+      even when `--file-scope` is used (#11072). When `--file-scope`
+      is used, a prefix will be added based on the filename, so the Div
+      will end up having an identifier like `myfile.md__refs`.
+      Previously, this prevented the bibliography from being added to
+      the marked Div. Now pandoc will add the bibliography to any Div
+      with the id `refs` or any id ending in `__refs`.
+
+  * Text.Pandoc.Citeproc.BibTeX: Protect case in periodical titles (#11048).
+    Thus, for example, `{npj} Quantum Information` should translate as
+    `[npj]{.nocase} Quantum Information`.
+
+  * Text.Pandoc.ImageSize:
+
+    + Detect more JPEG file signatures (R. N. West and John MacFarlane, #11049).
+    + Unpack compressed object streams in PDFs and look inside for MediaBox
+      information (#10902).
+    + Add Point and Pica as constructors of ImageSize [API change] (#8957).
+      This will prevent unnecessary conversion of units.
+    + Add Avif constructor on ImageType [API change] and support avif images
+      (#10979).
+
+  * Text.Pandoc.Writers.Shared:
+
+    + Amend docs of `lookupMeta...` functions (#10634, Albert Krewinkel).
+
+  * Text.Pandoc.Options:
+
+    + Add and export `defaultWebTeXURL` WebTeX URL [API change] (#11029,
+      Sean Soon). This fixes the `webtex` option when used without
+      parameter in a defaults file.
+    + Add type `HighlightMethod` and patterns [API Change] (Albert Krewinkel).
+    + The `writerListings` and `writerHighlightStyle` fields of the
+      `WriterOptions` type are replaced with `writerHighlightMethod`
+      [API change] (Albert Krewinkel, #10525).
+
+  * Text.Pandoc.Extensions:
+
+    + Remove `Ext_compact_definition_lists` constructor for
+      `Extension` [API change].
+    + Add `Ext_smart_quotes` and `Ext_special_strings` constructors.
+      [API change].
+
+  * Text.Pandoc.SelfContained:
+
+    + Try fetching relative resources without query or fragment if the original
+      fetch fails. This provides a fix for #1477 in a way that doesn't raise
+      the problems mentioned in #11021.
+
+  * Text.Pandoc.Highlighting:
+
+    + Export `defaultStyle` [API Change] (Albert Krewinkel).
+      This allows to be more explicit about using a default style, and
+      providing a single point of truth for its value. The variable is
+      an alias for `pygments`.
+
+  * Text.Pandoc.Class:
+
+    + `downloadOrRead`: do not drop fragment/hash for local file paths (#11021).
+      With the previous behavior it was impossible to have an image
+      file containing `#` or `?`.
+    + Export function `runSilently` [API Change] (Albert Krewinkel).
+      The function runs an action in the PandocMonad, but returns all log
+      messages reported by that action instead of adding them to the main log.
+    + Make CommonState opaque. Text.Pandoc.Class now exports CommonState as
+      an opaque object, without its fields. [API change]
+      The internal module Text.Pandoc.Class.CommonState still exports
+      the fields.
+    + Text.Pandoc.Class now exports the following new functions:
+      `getRequestHeaders`, `setRequestHeaders`, `getSourceURL`,
+      `getTrace`. [API change]
+    + CommonState now has a `stManager` field. This allows us to cache the HTTP
+      client manager and reuse it for many requests, instead of creating it again
+      (an expensive operation) for each request. This fixes a memory leak and
+      performance issue in files with a large number of remote images (#10997).
+
+  * Lua subsystem (Albert Krewinkel):
+
+    + Add function `pandoc.structure.unique_identifier`.
+    + Add functions `pandoc.text.superscript` and `subscript`.
+    + Use proper interface functions to access the CommonState.
+      The `PANDOC_STATE` is no longer a userdata object, but a table that
+      behaves like the old object. Log messages in `PANDOC_STATE.log` are now
+      in temporal order.
+    + Add function `pandoc.path.exists`.
+    + Add `normalize` function to *Pandoc* objects (#10356).
+      This function performs a normalization of Pandoc documents. E.g.,
+      multiple successive spaces are collapsed, and tables are normalized such
+      that all rows and columns contain the same number of cells.
+    + Add more UTF-8-aware file operations to `pandoc.system`.
+      Functions that expect UTF-8-encoded filenames should make it easier to
+      write platform-independent scripts, as the encoding of the actual
+      filename depends on the system. In addition, there is a new
+      generalized method to run commands, and functions to retrieve XDG
+      directory names. The new functions are `command`, `copy`, `read_file`,
+      `remove`, `rename`, `times`, `write_file`, `xdg`.
+    + Allow hslua-2.4.
+    + Require lua-module-system 1.2.3. This provides List methods to the value
+      returned by `pandoc.system.list_directory` (#11032).
+
+  * MANUAL.txt:
+
+    + Fix broken ConTeXt links (R. N. West, #11055).
+    + Add `xml` as input/output format.
+    + Fix minor capitalization typo (#11052, Albert Krewinkel).
+
+  * `doc/lua-filters`:
+
+    + Fix docs for `pandoc.Cite` (Albert Krewinkel).
+    + Don't encourage returning tables of filters from Lua filters
+      (R. N. West, #10995). Use the `Pandoc:walk` method instead.
+
+  * doc/extras.md: Fix link to pandoc-mode (Erik Post).
+
+  * doc/lua-filters.md: Add example on using pandoc.Table constructor (#10956,
+    Sean Soon).
+
+  * Update `default.csl` from new chicago-author-date.csl, which is now
+    for the 18th edition.
+
+  * Use latest releases of citeproc, typst-hs, texmath, doclayout,
+    skylighting-core, skylighting.
+
 ## pandoc 3.7.0.2 (2025-05-28)
 
   * RST writer:
@@ -2009,7 +5943,7 @@
 
   * New module Text.Pandoc.Transforms [API change] (Albert Krewinkel).
     This module exports the following functions which were formerly
-    exported from Tetx.Pnadoc.Shared: `headerShift`,
+    exported from Text.Pandoc.Shared: `headerShift`,
     `filterIpynbOutput`, `eastAsianLineBreakFilter`, as well as some
     functions that were previously not exported.
 
@@ -3723,7 +7657,7 @@
       image. The first `!` of image markup must now be followed by a
       non-space character; otherwise, the enclosed text is parsed as
       normal content.
-    
+
   * Ms writer:
 
     + Fix handling of Figure (#8660).
@@ -3831,7 +7765,7 @@
     Krewinkel). The table foot is made part of the table body, as
     otherwise it won't show up in the output. The root cause for
     this is that longtable cannot detect page breaks in Beamer.
-    
+
   * LaTeX template: Add CJKsansfont and CJKmonofont for XeLaTeX
     (#8656, Yudong Jin). `CJKsansfont` and `CJKmonofont` will be
     set for xelatex only if `CJKmainfont` is also provided.
@@ -27973,7 +31907,7 @@
 
   * Fixed unicode/utf-8 translation
 
-## pandoc 0.1 (2006-08-14)
+## pandoc 0.1 (2006-08-03)
 
   * Initial creation of debian package
 

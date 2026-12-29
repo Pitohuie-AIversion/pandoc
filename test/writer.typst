@@ -1,18 +1,13 @@
-#let horizontalrule = line(start: (25%,0%), end: (75%,0%))
-
-#show terms: it => {
-  it.children
-    .map(child => [
-      #strong[#child.term]
-      #block(inset: (left: 1.5em, top: -0.4em))[#child.description]
-      ])
-    .join()
-}
+#set terms(hanging-indent: 1.5em)
 
 #set table(
   inset: 6pt,
   stroke: none
 )
+
+#let horizontalRule = line(start: (25%,0%), end: (75%,0%))
+// Polyfill divider to allow compiling with typst < 0.15:
+#let divider = if "divider" in std { divider } else { horizontalRule }
 
 #show figure.where(
   kind: table
@@ -47,7 +42,7 @@
   paper: "us-letter",
   lang: "en",
   region: "US",
-  font: (),
+  font: none,
   fontsize: 11pt,
   mathfont: none,
   codefont: none,
@@ -70,6 +65,7 @@
     paper: paper,
     margin: margin,
     numbering: pagenumbering,
+    columns: cols
   )
 
   set par(
@@ -78,9 +74,9 @@
   )
   set text(lang: lang,
            region: region,
-           font: font,
            size: fontsize)
 
+  set text(font: font) if font != none
   show math.equation: set text(font: mathfont) if mathfont != none
   show raw: set text(font: codefont) if codefont != none
 
@@ -91,52 +87,54 @@
   show link: this => {
     if filecolor != none and type(this.dest) == label {
       text(this, fill: rgb(content-to-string(filecolor)))
+    } else {
+      text(this)
     }
   }
 
-  block(below: 4mm)[
-    #if title != none {
-      align(center)[#block(inset: 2em)[
-          #text(weight: "bold", size: 1.5em)[#title #if thanks != none {
-              footnote(thanks, numbering: "*")
-              counter(footnote).update(n => n - 1)
-            }]
-          #(
-            if subtitle != none {
-              parbreak()
-              text(weight: "bold", size: 1.25em)[#subtitle]
-            }
-          )
-        ]]
-    }
+  if title != none {
+    place(top, float: true, scope: "parent", clearance: 4mm, block(below: 1em, width: 100%)[
+      #if title != none {
+        align(center, block[
+            #text(weight: "bold", size: 1.5em, hyphenate: false)[#title #if thanks != none {
+                footnote(thanks, numbering: "*")
+                counter(footnote).update(n => n - 1)
+              }]
+            #(
+              if subtitle != none {
+                parbreak()
+                text(weight: "bold", size: 1.25em, hyphenate: false)[#subtitle]
+              }
+             )])
+      }
 
-    #if authors != none and authors != [] {
-      let count = authors.len()
-      let ncols = calc.min(count, 3)
-      grid(
-        columns: (1fr,) * ncols,
-        row-gutter: 1.5em,
-        ..authors.map(author => align(center)[
-          #author.name \
-          #author.affiliation \
-          #author.email
-        ])
-      )
-    }
+      #if authors != none and authors != [] {
+        let count = authors.len()
+        let ncols = calc.min(count, 3)
+        grid(
+          columns: (1fr,) * ncols,
+          row-gutter: 1.5em,
+          ..authors.map(author => align(center)[
+            #author.name \
+            #author.affiliation \
+            #author.email
+          ])
+        )
+      }
 
-    #if date != none {
-      align(center)[#block(inset: 1em)[
-          #date
-        ]]
-    }
+      #if date != none {
+        align(center)[#block(inset: 1em)[
+            #date
+          ]]
+      }
 
-    #if abstract != none {
-      block(inset: 2em)[
-        #text(weight: "semibold")[#abstract-title] #h(1em) #abstract
-      ]
-    }
-  ]
-
+      #if abstract != none {
+        block(inset: 2em)[
+          #text(weight: "semibold")[#abstract-title] #h(1em) #abstract
+        ]
+      }
+    ])
+  }
   doc
 }
 #show: doc => conf(
@@ -160,7 +158,7 @@
 This is a set of tests for pandoc. Most of them are adapted from John Gruber's
 markdown test suite.
 
-#horizontalrule
+#divider()
 
 = Headers
 <headers>
@@ -184,7 +182,7 @@ with no blank line
 <level-2>
 with no blank line
 
-#horizontalrule
+#divider()
 
 = Paragraphs
 <paragraphs>
@@ -196,10 +194,9 @@ item.
 
 Here's one with a bullet. \* criminey.
 
-There should be a hard line break \
-here.
+There should be a hard line break \ here.
 
-#horizontalrule
+#divider()
 
 = Block Quotes
 <block-quotes>
@@ -238,7 +235,7 @@ This should not be a block quote: 2 \> 1.
 
 And a following paragraph.
 
-#horizontalrule
+#divider()
 
 = Code Blocks
 <code-blocks>
@@ -262,7 +259,7 @@ And:
 These should not be escaped:  \$ \\ \> \[ \{
 ```
 
-#horizontalrule
+#divider()
 
 = Lists
 <lists>
@@ -398,8 +395,8 @@ Same thing but with paragraphs:
   with a continuation
 
   #block[
-  #set enum(numbering: "i.", start: 4)
-  + sublist with roman numerals, starting with 4
+  #set enum(numbering: "i.", start: 1)
+  + sublist with roman numerals starting with i.
   + more items
     #block[
     #set enum(numbering: "(A)", start: 1)
@@ -412,16 +409,16 @@ Same thing but with paragraphs:
 Nesting:
 
 #block[
-#set enum(numbering: "A.", start: 1)
+#set enum(numbering: "A.", start: 4)
 + Upper Alpha
   #block[
   #set enum(numbering: "I.", start: 1)
   + Upper Roman.
     #block[
-    #set enum(numbering: "(1)", start: 6)
-    + Decimal start with 6
+    #set enum(numbering: "(1)", start: 1)
+    + Decimal start with 1
       #block[
-      #set enum(numbering: "a)", start: 3)
+      #set enum(numbering: "a)", start: 1)
       + Lower alpha with paren
       ]
     ]
@@ -440,37 +437,21 @@ M.A.~2007
 
 B. Williams
 
-#horizontalrule
+#divider()
 
 = Definition Lists
 <definition-lists>
 Tight using spaces:
 
-/ apple: #block[
-red fruit
-]
-
-/ orange: #block[
-orange fruit
-]
-
-/ banana: #block[
-yellow fruit
-]
+/ apple: red fruit
+/ orange: orange fruit
+/ banana: yellow fruit
 
 Tight using tabs:
 
-/ apple: #block[
-red fruit
-]
-
-/ orange: #block[
-orange fruit
-]
-
-/ banana: #block[
-yellow fruit
-]
+/ apple: red fruit
+/ orange: orange fruit
+/ banana: yellow fruit
 
 Loose:
 
@@ -488,13 +469,13 @@ yellow fruit
 
 Multiple blocks with italics:
 
-/ #emph[apple];: #block[
+/ #emph[apple]: #block[
 red fruit
 
 contains seeds, crisp, pleasant to taste
 ]
 
-/ #emph[orange];: #block[
+/ #emph[orange]: #block[
 orange fruit
 
 ```
@@ -513,7 +494,6 @@ red fruit
 
 computer
 ]
-
 / orange: #block[
 orange fruit
 
@@ -622,36 +602,36 @@ Code:
 
 Hr's:
 
-#horizontalrule
+#divider()
 
 = Inline Markup
 <inline-markup>
-This is #emph[emphasized];, and so #emph[is this];.
+This is #emph[emphasized], and so #emph[is this].
 
-This is #strong[strong];, and so #strong[is this];.
+This is #strong[strong], and so #strong[is this].
 
-An #emph[#link("/url")[emphasized link];];.
+An #emph[#link("/url")[emphasized link]].
 
-#strong[#emph[This is strong and em.];]
+#strong[#emph[This is strong and em.]]
 
-So is #strong[#emph[this];] word.
+So is #strong[#emph[this]] word.
 
-#strong[#emph[This is strong and em.];]
+#strong[#emph[This is strong and em.]]
 
-So is #strong[#emph[this];] word.
+So is #strong[#emph[this]] word.
 
 This is code: `>`, `$`, `\`, `\$`, `<html>`.
 
-#strike[This is #emph[strikeout];.]
+#strike[This is #emph[strikeout].]
 
-Superscripts: a#super[bc];d a#super[#emph[hello];] a#super[hello~there];.
+Superscripts: a#super[bc]d a#super[#emph[hello]] a#super[hello~there].
 
-Subscripts: H#sub[2];O, H#sub[23];O, H#sub[many~of~them];O.
+Subscripts: H#sub[2]O, H#sub[23]O, H#sub[many~of~them]O.
 
 These should not be superscripts or subscripts, because of the unescaped spaces:
 a^b c^d, a\~b c\~d.
 
-#horizontalrule
+#divider()
 
 = Smart quotes, ellipses, dashes
 <smart-quotes-ellipses-dashes>
@@ -664,7 +644,7 @@ a^b c^d, a\~b c\~d.
 'He said, "I want to go."' Were you alive in the 70's?
 
 Here is some quoted '`code`' and a
-"#link("http://example.com/?foo=1&bar=2")[quoted link];".
+"#link("http://example.com/?foo=1&bar=2")[quoted link]".
 
 Some dashes: one---two --- three---four --- five.
 
@@ -672,7 +652,7 @@ Dashes between numbers: 5--7, 255--66, 1987--1999.
 
 Ellipses…and…and….
 
-#horizontalrule
+#divider()
 
 = LaTeX
 <latex>
@@ -683,7 +663,7 @@ Ellipses…and…and….
 - $223$
 - $p$-Tree
 - Here's some display math:
-  $ frac(d, d x) f \( x \) = lim_(h arrow.r 0) frac(f \( x + h \) - f \( x \), h) $
+  $ frac(d, d x) f\(x\)= lim_(h arrow.r 0) frac(f\(x + h\)- f\(x\), h) $
 - Here's one that has a line break in it: $alpha + omega times x^2$.
 
 These shouldn't be math:
@@ -696,7 +676,7 @@ These shouldn't be math:
 
 Here's a LaTeX table:
 
-#horizontalrule
+#divider()
 
 = Special Characters
 <special-characters>
@@ -750,19 +730,19 @@ Plus: +
 
 Minus: -
 
-#horizontalrule
+#divider()
 
 = Links
 <links>
 == Explicit
 <explicit>
-Just a #link("/url/")[URL];.
+Just a #link("/url/")[URL].
 
-#link("/url/")[URL and title];.
+#link("/url/")[URL and title].
 
-#link("/url/")[URL and title];.
+#link("/url/")[URL and title].
 
-#link("/url/")[URL and title];.
+#link("/url/")[URL and title].
 
 #link("/url/")[URL and title]
 
@@ -772,21 +752,21 @@ Just a #link("/url/")[URL];.
 
 #link("mailto:nobody@nowhere.net")[Email link]
 
-#link("")[Empty];.
+#link("")[Empty].
 
 == Reference
 <reference>
-Foo #link("/url/")[bar];.
+Foo #link("/url/")[bar].
 
-With #link("/url/")[embedded \[brackets\]];.
+With #link("/url/")[embedded \[brackets\]].
 
 #link("/url/")[b] by itself should be a link.
 
-Indented #link("/url")[once];.
+Indented #link("/url")[once].
 
-Indented #link("/url")[twice];.
+Indented #link("/url")[twice].
 
-Indented #link("/url")[thrice];.
+Indented #link("/url")[thrice].
 
 This should \[not\]\[\] be a link.
 
@@ -794,20 +774,20 @@ This should \[not\]\[\] be a link.
 [not]: /url
 ```
 
-Foo #link("/url/")[bar];.
+Foo #link("/url/")[bar].
 
-Foo #link("/url/")[biz];.
+Foo #link("/url/")[biz].
 
 == With ampersands
 <with-ampersands>
 Here's a
-#link("http://example.com/?foo=1&bar=2")[link with an ampersand in the URL];.
+#link("http://example.com/?foo=1&bar=2")[link with an ampersand in the URL].
 
-Here's a link with an amersand in the link text: #link("http://att.com/")[AT&T];.
+Here's a link with an amersand in the link text: #link("http://att.com/")[AT&T].
 
-Here's an #link("/script?foo=1&bar=2")[inline link];.
+Here's an #link("/script?foo=1&bar=2")[inline link].
 
-Here's an #link("/script?foo=1&bar=2")[inline link in pointy braces];.
+Here's an #link("/script?foo=1&bar=2")[inline link in pointy braces].
 
 == Autolinks
 <autolinks>
@@ -829,21 +809,21 @@ Auto-links should not occur here: `<http://example.com/>`
 or here: <http://example.com/>
 ```
 
-#horizontalrule
+#divider()
 
 = Images
 <images>
 From "Voyage dans la Lune" by Georges Melies (1902):
 
-#figure(image("lalune.jpg"),
+#figure(image("lalune.jpg", alt: "lalune"),
   caption: [
     lalune
   ]
 )
 
-Here is a movie #box(image("movie.jpg")) icon.
+Here is a movie #box(image("movie.jpg", alt: "movie")) icon.
 
-#horizontalrule
+#divider()
 
 = Footnotes
 <footnotes>

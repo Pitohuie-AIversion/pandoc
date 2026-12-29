@@ -6,7 +6,7 @@ import Text.Pandoc
 import Test.Tasty
 import System.FilePath
 import Text.DocTemplates (ToContext(toVal), Context(..))
-import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
 import Data.Text (pack)
 
 -- templating is important enough, and can break enough things, that
@@ -78,6 +78,10 @@ tests = let
       def
       "pptx/tables/input.native"
       "pptx/tables/output.pptx"
+    , pptxTests "table with surrounding content stays on same slide"
+      def
+      "pptx/table-with-surrounding-content/input.native"
+      "pptx/table-with-surrounding-content/output.pptx"
     , pptxTests "table of contents"
       def{ writerTableOfContents = True }
       "pptx/slide-breaks/input.native"
@@ -102,6 +106,14 @@ tests = let
       def
       "pptx/two-column/text-and-image/input.native"
       "pptx/two-column/text-and-image/output.pptx"
+    , pptxTests "single column text"
+      def
+      "pptx/single-column/text/input.native"
+      "pptx/single-column/text/output.pptx"
+    , pptxTests "single column image"
+      def
+      "pptx/single-column/image/input.native"
+      "pptx/single-column/image/output.pptx"
     , pptxTests "speaker notes"
       def
       "pptx/speaker-notes/input.native"
@@ -118,6 +130,10 @@ tests = let
       def
       "pptx/speaker-notes-after-metadata/input.native"
       "pptx/speaker-notes-after-metadata/output.pptx"
+    , pptxTests "speaker notes from metadata field"
+      def
+      "pptx/metadata-speaker-notes/input.native"
+      "pptx/metadata-speaker-notes/output.pptx"
     , pptxTests "remove empty slides"
       def
       "pptx/remove-empty-slides/input.native"
@@ -139,7 +155,7 @@ tests = let
       "pptx/code/input.native"
       "pptx/code/output.pptx"
     , pptxTests "inline code and code blocks, custom formatting"
-      def { writerVariables = Context $ M.fromList
+      def { writerVariables = Context $ OM.fromList
               [(pack "monofont", toVal $ pack "Consolas")] }
       "pptx/code/input.native"
       "pptx/code-custom/output.pptx"
@@ -230,6 +246,10 @@ tests = let
       def
       "pptx/background-image/input.native"
       "pptx/background-image/output.pptx"
+    , pptxTests "Hidden slides"
+      def
+      "pptx/hidden-slides/input.native"
+      "pptx/hidden-slides/output.pptx"
     ]
   referenceSpecificTests =
     [ ooxmlTest
@@ -268,5 +288,17 @@ tests = let
       def {writerReferenceDoc = Just "pptx/reference-deleted-layouts.pptx"}
       "pptx/layouts/input.native"
       "pptx/layouts/deleted.pptx"
+    , ooxmlTest
+      writePowerpoint
+      "Slides can be missing from the reference doc"
+      def {writerReferenceDoc = Just "pptx/reference-no-slides.pptx"}
+      "pptx/reference-no-slides/add-slides/input.native"
+      "pptx/reference-no-slides/add-slides/output.pptx"
+    , ooxmlTest
+      writePowerpoint
+      "Notes are placed at the right position with a reference doc without slides"
+      def {writerReferenceDoc = Just "pptx/reference-no-slides.pptx"}
+      "pptx/reference-no-slides/with-notes/input.native"
+      "pptx/reference-no-slides/with-notes/output.pptx"
     ]
   in regularTests <> referenceSpecificTests

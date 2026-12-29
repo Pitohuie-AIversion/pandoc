@@ -16,11 +16,12 @@ We target version 1.5 of the RTF spec.
 module Text.Pandoc.Readers.RTF (readRTF) where
 
 import qualified Data.IntMap as IntMap
+import qualified Data.IntSet as IntSet
 import qualified Data.Sequence as Seq
 import Control.Monad
 import Control.Monad.Except (throwError)
 import Crypto.Hash (hashWith, SHA1(SHA1))
-import Data.List (find, foldl')
+import qualified Data.List as L
 import Data.Word (Word8, Word16)
 import Data.Default
 import Data.Text (Text)
@@ -34,7 +35,7 @@ import Text.Pandoc.Options
 import Text.Pandoc.Parsing
 import Text.Pandoc.Logging (LogMessage(UnsupportedCodePage))
 import Text.Pandoc.Shared (tshow)
-import Data.Char (isAlphaNum, chr, isAscii, isLetter, isSpace, ord)
+import Data.Char (chr, isAscii, isLetter, isSpace, ord)
 import qualified Data.ByteString.Lazy as BL
 import Data.Maybe (mapMaybe, fromMaybe)
 import Safe (lastMay, initSafe, headDef)
@@ -67,8 +68,7 @@ data RTFState = RTFState  { sOptions     :: ReaderOptions
                           , sCharSet     :: CharSet
                           , sGroupStack  :: [Properties]
                           , sListStack   :: [List]
-                          , sCurrentCell :: Blocks
-                          , sTableRows   :: [TableRow] -- reverse order
+                          , sTables      :: IntMap.IntMap TableState
                           , sTextContent :: [(Properties, Text)]
                           , sMetadata    :: [(Text, Inlines)]
                           , sFontTable   :: FontTable
@@ -76,6 +76,19 @@ data RTFState = RTFState  { sOptions     :: ReaderOptions
                           , sListTable   :: ListTable
                           , sListOverrideTable :: ListTable
                           , sEatChars    :: Int
+                          , sListText    :: Bool -- True after a \listtext group,
+                                                 -- marking the start of a new
+                                                 -- list item
+                          , sPnActive    :: Bool -- True while legacy \pn
+                                                 -- paragraph numbering is in
+                                                 -- effect; every paragraph in
+                                                 -- scope is its own list item
+                          , sPendingSurrogate :: Maybe Word16
+                                                 -- A high surrogate from a \u
+                                                 -- control word, held back
+                                                 -- until we know whether the
+                                                 -- low surrogate completing it
+                                                 -- follows
                           } deriving (Show)
 
 instance Default RTFState where
@@ -83,8 +96,7 @@ instance Default RTFState where
                 , sCharSet = ANSI
                 , sGroupStack = []
                 , sListStack = []
-                , sCurrentCell = mempty
-                , sTableRows = []
+                , sTables = mempty
                 , sTextContent = []
                 , sMetadata = []
                 , sFontTable = mempty
@@ -92,6 +104,9 @@ instance Default RTFState where
                 , sListTable = mempty
                 , sListOverrideTable = mempty
                 , sEatChars = 0
+                , sListText = False
+                , sPnActive = False
+                , sPendingSurrogate = Nothing
                 }
 
 type FontTable = IntMap.IntMap FontFamily
@@ -161,6 +176,7 @@ data Properties =
   , gListOverride :: Maybe Override
   , gListLevel :: Maybe Int
   , gInTable :: Bool
+  , gTableLevel :: Int
   } deriving (Show, Eq)
 
 instance Default Properties where
@@ -183,6 +199,7 @@ instance Default Properties where
                     , gListOverride = Nothing
                     , gListLevel = Nothing
                     , gInTable = False
+                    , gTableLevel = 0
                     }
 
 type RTFParser m = ParsecT Sources RTFState m
@@ -200,6 +217,17 @@ data List =
 
 newtype TableRow = TableRow [Blocks] -- cells in reverse order
     deriving (Show, Eq)
+
+data TableState = TableState
+  { tableCurrentCell :: Blocks
+  , tableRows :: [TableRow] -- reverse order, current row first
+  } deriving (Show, Eq)
+
+emptyTableState :: TableState
+emptyTableState = TableState
+  { tableCurrentCell = mempty
+  , tableRows = []
+  }
 
 parseRTF :: PandocMonad m => RTFParser m Pandoc
 parseRTF = do
@@ -234,7 +262,8 @@ tok = do
      <|> (ControlSymbol <$> anyChar) )
   controlWord = do
     name <- letterSequence
-    param <- parameter <* optional delimChar
+    param <- parameter
+    optional (char ' ')
     case name of
       "bin" -> do
         let n = fromMaybe 0 param
@@ -266,11 +295,11 @@ tok = do
     x <- hexDigit
     y <- hexDigit
     return $ hexToWord (T.pack [x,y])
-  letterSequence = T.pack <$> many1 (satisfy (\c -> isAscii c && isLetter c))
+  letterSequence = takeWhile1P (\c -> isAscii c && isLetter c)
   unformattedText = do
-    ts <-  filter (\c -> c /= '\r' && c /= '\n') <$>
-           ( many1 (satisfy (\c -> not (isSpecial c) || c == '\r' || c == '\n')))
-    return $! UnformattedText $! T.pack ts
+    ts <-  T.filter (\c -> c /= '\r' && c /= '\n') <$>
+           takeWhile1P (\c -> not (isSpecial c) || c == '\r' || c == '\n')
+    return $! UnformattedText ts
   grouped = do
     char '{'
     skipMany nl
@@ -292,9 +321,6 @@ isSpecial '\\' = True
 isSpecial '\n' = True
 isSpecial _ = False
 
-delimChar :: PandocMonad m => RTFParser m Char
-delimChar = satisfy (\c -> not (isAlphaNum c || isSpecial c))
-
 modifyGroup :: PandocMonad m
             => (Properties -> Properties)
             -> RTFParser m ()
@@ -304,6 +330,26 @@ modifyGroup f =
           case sGroupStack st of
             [] -> []
             (x:xs) -> f x : xs }
+
+-- | @\\plain@ resets character formatting to default values.  Unlike a
+-- full reset to 'def', it must leave paragraph-level properties (such as
+-- whether we are inside a table, the list level, or the outline level)
+-- intact, as well as contextual properties like the current hyperlink or
+-- anchor.  Resetting these caused tables to be parsed as deeply nested
+-- structures when cell paragraphs used @\\plain@ after @\\intbl@.
+resetCharProps :: Properties -> Properties
+resetCharProps g =
+  g{ gBold = False
+   , gItalic = False
+   , gCaps = False
+   , gDeleted = False
+   , gSub = False
+   , gSuper = False
+   , gSmallCaps = False
+   , gUnderline = False
+   , gFontFamily = Nothing
+   , gHidden = False
+   }
 
 addFormatting :: (Properties, Text) -> Inlines
 addFormatting (_, "\n") = B.linebreak
@@ -345,11 +391,45 @@ addFormatting (props, txt) =
 
 addText :: PandocMonad m => Text -> RTFParser m ()
 addText t = do
+  -- A high surrogate held back by 'addUnicodeCodeUnit' can only be completed
+  -- by the next \u control word, so any text in between means it was
+  -- unpaired.  Empty text does not count: consuming a \u's fallback
+  -- characters ends in adding the empty remainder of them, and that happens
+  -- between the two halves of a surrogate pair.
+  unless (T.null t) $
+    updateState $ \s -> s{ sPendingSurrogate = Nothing }
   gs <- sGroupStack <$> getState
   let !props = case gs of
                 (x:_) -> x
                 _ -> def
   updateState (\s -> s{ sTextContent = (props, t) : sTextContent s })
+
+-- | Add the character denoted by the argument of a @\\u@ control word, which
+-- is a single UTF-16 code unit.  A character outside the Basic Multilingual
+-- Plane is written as a surrogate pair, that is, as two consecutive @\\u@
+-- words, each followed by its own fallback characters, so a high surrogate is
+-- held back until we know whether the low surrogate completing it follows.
+-- An unpaired surrogate denotes no character and cannot be represented in
+-- 'Text', so it is dropped.
+addUnicodeCodeUnit :: PandocMonad m => Word16 -> RTFParser m ()
+addUnicodeCodeUnit unit = do
+  mbHigh <- sPendingSurrogate <$> getState
+  updateState $ \s -> s{ sPendingSurrogate = Nothing }
+  case mbHigh of
+    Just high | isLowSurrogate unit ->      -- a complete pair
+      addText $ T.singleton $ chr $
+        0x10000 + (fromIntegral high - 0xD800) * 0x400
+                + (fromIntegral unit - 0xDC00)
+    _ | isHighSurrogate unit ->             -- wait for the low surrogate
+          updateState $ \s -> s{ sPendingSurrogate = Just unit }
+      | isLowSurrogate unit -> pure ()      -- unpaired, so dropped
+      | otherwise -> addText $ T.singleton $ chr $ fromIntegral unit
+
+isHighSurrogate :: Word16 -> Bool
+isHighSurrogate unit = unit >= 0xD800 && unit <= 0xDBFF
+
+isLowSurrogate :: Word16 -> Bool
+isLowSurrogate unit = unit >= 0xDC00 && unit <= 0xDFFF
 
 inGroup :: PandocMonad m => RTFParser m a -> RTFParser m a
 inGroup p = do
@@ -369,12 +449,16 @@ inGroup p = do
 getStyleFormatting :: PandocMonad m => Int -> RTFParser m [Tok]
 getStyleFormatting stynum = do
   stylesheet <- sStylesheet <$> getState
-  case IntMap.lookup stynum stylesheet of
-    Nothing -> return []
-    Just sty ->
-      case styleBasedOn sty of
-        Just i -> (<> styleFormatting sty)  <$> getStyleFormatting i
-        Nothing -> return $ styleFormatting sty
+  let go visited n =
+        case IntMap.lookup n stylesheet of
+          Nothing -> []
+          Just sty ->
+            case styleBasedOn sty of
+              -- ignore a cyclic \sbasedon chain (#12121):
+              Just i | not (IntSet.member i visited)
+                -> go (IntSet.insert i visited) i <> styleFormatting sty
+              _ -> styleFormatting sty
+  return $ go (IntSet.singleton stynum) stynum
 
 isMetadataField :: Text -> Bool
 isMetadataField "title" = True
@@ -432,6 +516,9 @@ processTok bs (Tok pos tok') = do
       case firsttok of
         Tok _ (ControlWord "shppict" _) -> inGroup (foldM processTok bs toks)
         Tok _ (ControlWord "shpinst" _) -> inGroup (foldM processTok bs toks)
+        Tok _ (ControlWord "pn" _) -> bs <$ handlePn toks
+        Tok _ (ControlWord "nesttableprops" _) ->
+          bs <$ inGroup (handleNestedTableProperties toks)
         _ -> bs <$ (do oldTextContent <- sTextContent <$> getState
                        processTok mempty (Tok pos (Grouped toks))
                        updateState $ \st -> st{ sTextContent = oldTextContent })
@@ -454,10 +541,24 @@ processTok bs (Tok pos tok') = do
       bs <$ inGroup (handlePict toks)
     Grouped (Tok _ (ControlWord "stylesheet" _) : toks) ->
       bs <$ inGroup (handleStylesheet toks)
-    Grouped (Tok _ (ControlWord "listtext" _) : _) -> do
+    Grouped (Tok _ (ControlWord cw _) : _)
+      -- \listtext (Word 2000+) and \pntext (legacy Word 95-style
+      -- paragraph numbering) are both auto-generated list-marker
+      -- destinations.  Their visible text (the bullet or number) is
+      -- dropped; we synthesize markers ourselves.  The marker also
+      -- appears before the paragraph's \ls/\ilvl, so processing its
+      -- contents would otherwise capture the marker text as the
+      -- paragraph's first run, hiding the list properties from
+      -- emitBlocks (see #11686).
+      | cw == "listtext" || cw == "pntext" -> do
       -- eject any previous list items...sometimes TextEdit
       -- doesn't put in a \par
-      emitBlocks bs
+      bs' <- emitBlocks bs
+      -- A \listtext/\pntext group marks the beginning of a new list
+      -- item.  A list paragraph lacking one is a continuation
+      -- paragraph of the current item (see emitBlocks).
+      updateState $ \s -> s{ sListText = True }
+      pure bs'
     Grouped (Tok _ (ControlWord "pgdsc" _) : _) -> pure bs
     Grouped (Tok _ (ControlWord "colortbl" _) : _) -> pure bs
     Grouped (Tok _ (ControlWord "listtable" _) : toks) ->
@@ -494,6 +595,9 @@ processTok bs (Tok pos tok') = do
       return bs
     Grouped (Tok _ (ControlWord "info" _) : toks) ->
       bs <$ inGroup (processDestinationToks toks)
+    -- Fallback text for RTF readers which do not support nested tables.
+    -- Supporting readers must ignore this destination.
+    Grouped (Tok _ (ControlWord "nonesttables" _) : _) -> pure bs
     Grouped (Tok _ (ControlWord f _) : toks) | isMetadataField f -> inGroup $ do
       foldM_ processTok mempty toks
       annotatedToks <- reverse . sTextContent <$> getState
@@ -540,27 +644,34 @@ processTok bs (Tok pos tok') = do
       modifyGroup (\g -> g{ gListOverride = mbp })
     ControlWord "ilvl" mbp -> bs <$
       modifyGroup (\g -> g{ gListLevel = mbp })
+    ControlWord "itap" (Just level) -> do
+      let level' = max 0 level
+      bs' <- emitBlocks bs
+      closed <- closeTablesAbove level'
+      modifyGroup (\g -> g{ gInTable = level' > 0
+                          , gTableLevel = level' })
+      pure $ bs' <> closed
     ControlSymbol '\\' -> bs <$ addText "\\"
     ControlSymbol '{' -> bs <$ addText "{"
     ControlSymbol '}' -> bs <$ addText "}"
     ControlSymbol '~' -> bs <$ addText "\x00a0"
     ControlSymbol '-' -> bs <$ addText "\x00ad"
     ControlSymbol '_' -> bs <$ addText "\x2011"
-    ControlWord "trowd" _ -> bs <$ do -- add new row
-      updateState $ \s -> s{ sTableRows = TableRow [] : sTableRows s
-                           , sCurrentCell = mempty }
-    ControlWord "cell" _ -> bs <$ do
-      new <- emitBlocks mempty
-      curCell <- (<> new) . sCurrentCell <$> getState
-      updateState $ \s -> s{ sTableRows =
-                                case sTableRows s of
-                                  TableRow cs : rs ->
-                                    TableRow (curCell : cs) : rs
-                                  [] -> [TableRow [curCell]] -- shouldn't happen
-                           , sCurrentCell = mempty }
-    ControlWord "intbl" _ ->
-      emitBlocks bs <* modifyGroup (\g -> g{ gInTable = True })
-    ControlWord "plain" _ -> bs <$ modifyGroup (const def)
+    ControlWord "trowd" _ -> bs <$ beginTableRow 1 -- begin top-level row
+    ControlWord "row" _ -> bs <$ beginTableRow 1 -- end top-level row
+    ControlWord "cell" _ -> bs <$ endTableCell 1
+    ControlWord "nestcell" _ -> bs <$ do
+      level <- getTableLevel 2
+      endTableCell level
+    ControlWord "nestrow" _ -> bs <$ do
+      level <- getTableLevel 2
+      beginTableRow level
+    ControlWord "intbl" _ -> do
+      ls <- closeLists 0 -- see #11364
+      ((ls <>) <$> emitBlocks bs) <*
+        modifyGroup (\g -> g{ gInTable = True
+                            , gTableLevel = max 1 (gTableLevel g) })
+    ControlWord "plain" _ -> bs <$ modifyGroup resetCharProps
     ControlWord "lquote" _ -> bs <$ addText "\x2018"
     ControlWord "rquote" _ -> bs <$ addText "\x2019"
     ControlWord "ldblquote" _ -> bs <$ addText "\x201C"
@@ -593,9 +704,7 @@ processTok bs (Tok pos tok') = do
       -- "RTF control words generally accept signed 16-bit numbers as
       -- arguments. For this reason, Unicode values greater than 32767
       -- must be expressed as negative numbers."
-      let codepoint :: Word16
-          codepoint = fromIntegral i
-      addText (T.singleton (chr $ fromIntegral codepoint))
+      addUnicodeCodeUnit (fromIntegral i)
     ControlWord "caps" mbp -> bs <$
       modifyGroup (\g -> g{ gCaps = boolParam mbp })
     ControlWord "deleted" mbp -> bs <$
@@ -627,9 +736,13 @@ processTok bs (Tok pos tok') = do
       modifyGroup (\g -> g{ gUnderline = boolParam mbp })
     ControlWord "ulnone" _ -> bs <$
       modifyGroup (\g -> g{ gUnderline = False })
-    ControlWord "pard" _ -> bs <$ do
+    ControlWord "pard" _ -> do
+      newbs <- emitBlocks bs
       modifyGroup (const def)
-      getStyleFormatting 0 >>= foldM processTok bs
+      -- \pard resets paragraph properties, ending any legacy \pn
+      -- paragraph numbering that was in effect.
+      updateState $ \s -> s{ sPnActive = False }
+      getStyleFormatting 0 >>= foldM processTok newbs
     ControlWord "par" _ -> emitBlocks bs
     _ -> pure bs
 
@@ -671,21 +784,112 @@ closeLists lvl = do
           closeLists lvl
     _ -> pure mempty
 
-closeTable :: PandocMonad m => RTFParser m Blocks
-closeTable = do
-  rawrows <- sTableRows <$> getState
-  if null rawrows
-     then return mempty
-     else do
-       let getCells (TableRow cs) = reverse cs
-       let rows = map getCells . reverse $ rawrows
-       updateState $ \s -> s{ sCurrentCell = mempty
-                            , sTableRows = [] }
-       return $ B.simpleTable [] rows
+-- Return the current paragraph's table nesting level.  Nested-table control
+-- words should never occur without @\\itapN@, but the supplied default lets us
+-- handle malformed input without accidentally modifying the top-level table.
+getTableLevel :: PandocMonad m => Int -> RTFParser m Int
+getTableLevel fallback = do
+  groups <- sGroupStack <$> getState
+  pure $ case groups of
+    g : _ | gTableLevel g > 0 -> gTableLevel g
+    _ -> fallback
+
+modifyTable :: PandocMonad m
+            => Int
+            -> (TableState -> TableState)
+            -> RTFParser m ()
+modifyTable level f =
+  updateState $ \s ->
+    s{ sTables = IntMap.alter
+          (Just . f . fromMaybe emptyTableState)
+          level
+          (sTables s) }
+
+appendToTableCell :: PandocMonad m => Int -> Blocks -> RTFParser m ()
+appendToTableCell level blocks =
+  modifyTable level $ \tbl ->
+    tbl{ tableCurrentCell = tableCurrentCell tbl <> blocks }
+
+-- Begin a new table row.  Both @\\trowd@ (which sets row defaults) and
+-- @\\row@/@\\nestrow@ (which end a row) start a fresh row to be filled by
+-- subsequent cells.  Only push a new empty row when the current one already
+-- has cells, so repeated row definitions do not create blank rows.
+beginTableRow :: PandocMonad m => Int -> RTFParser m ()
+beginTableRow level =
+  modifyTable level $ \tbl ->
+    tbl{ tableRows = case tableRows tbl of
+                       TableRow [] : _ -> tableRows tbl
+                       rs -> TableRow [] : rs
+       , tableCurrentCell = mempty }
+
+-- Close all tables deeper than the given level.  Each completed nested table
+-- becomes a block in the current cell of the nearest active enclosing level.
+-- Some real-world RTF jumps directly from (for example) @\\itap3@ to
+-- @\\itap5@, so the numeric predecessor is not necessarily the parent.
+closeTablesAbove :: PandocMonad m => Int -> RTFParser m Blocks
+closeTablesAbove target = do
+  tables <- sTables <$> getState
+  case IntMap.lookupMax tables of
+    Just (level, _) | level > target -> do
+      mbTable <- closeTable level
+      remaining <- sTables <$> getState
+      let mbParent =
+            case IntMap.lookupMax remaining of
+              Just (parent, _) | parent >= target -> Just parent
+              _ | target > 0 -> Just target
+                | otherwise -> Nothing
+      here <- case mbTable of
+        Nothing -> pure mempty
+        Just table -> case mbParent of
+          Just parent -> mempty <$ appendToTableCell parent table
+          Nothing -> pure table
+      rest <- closeTablesAbove target
+      pure $ here <> rest
+    _ -> pure mempty
+
+closeTable :: PandocMonad m => Int -> RTFParser m (Maybe Blocks)
+closeTable level = do
+  mbTable <- IntMap.lookup level . sTables <$> getState
+  updateState $ \s -> s{ sTables = IntMap.delete level (sTables s) }
+  case mbTable of
+    Nothing -> pure Nothing
+    Just tbl -> do
+      let getCells (TableRow cs) = reverse cs
+      -- Drop empty rows produced by row terminators.
+      let rows = filter (not . null) . map getCells . reverse $
+                   tableRows tbl
+      pure $ if null rows
+                then Nothing
+                else Just $ B.simpleTable [] rows
+
+endTableCell :: PandocMonad m => Int -> RTFParser m ()
+endTableCell level = do
+  -- Flush pending paragraph text first.  emitBlocks appends it to the table
+  -- level recorded on the paragraph properties.
+  void $ emitBlocks mempty
+  -- A parent cell may end immediately after a nested row, without another
+  -- explicit @\\itap@ transition back to the parent.
+  void $ closeTablesAbove level
+  modifyTable level $ \tbl ->
+    let cell = tableCurrentCell tbl
+    in tbl{ tableRows =
+              case tableRows tbl of
+                TableRow cells : rows -> TableRow (cell : cells) : rows
+                [] -> [TableRow [cell]]
+          , tableCurrentCell = mempty }
+
+handleNestedTableProperties :: PandocMonad m => [Tok] -> RTFParser m ()
+handleNestedTableProperties toks =
+  when (any isNestedRowEnd toks) $ do
+    level <- getTableLevel 2
+    beginTableRow level
+ where
+  isNestedRowEnd (Tok _ (ControlWord "nestrow" _)) = True
+  isNestedRowEnd _ = False
 
 closeContainers :: PandocMonad m => RTFParser m Blocks
 closeContainers = do
-  tbl <- closeTable
+  tbl <- closeTablesAbove 0
   lists <- closeLists 0
   return $ tbl <> lists
 
@@ -698,14 +902,18 @@ trimFinalLineBreak ils =
 emitBlocks :: PandocMonad m => Blocks -> RTFParser m Blocks
 emitBlocks bs = do
   annotatedToks <- reverse . sTextContent <$> getState
-  updateState $ \s -> s{ sTextContent = [] }
+  -- A \listtext group marks a new item; legacy \pn paragraph numbering
+  -- (sPnActive) likewise makes every paragraph its own item.  Note that
+  -- sPnActive persists across \par (until \pard) and so is not reset here.
+  hadListText <- (||) <$> (sListText <$> getState) <*> (sPnActive <$> getState)
+  updateState $ \s -> s{ sTextContent = [], sListText = False }
   let justCode = def{ gFontFamily = Just Modern }
   let prop = case annotatedToks of
                [] -> def
                ((p,_):_) -> p
   tbl <- if gInTable prop || null annotatedToks
             then pure mempty
-            else closeTable
+            else closeTablesAbove 0
   new <-
     case annotatedToks of
       [] -> pure mempty
@@ -723,10 +931,18 @@ emitBlocks bs = do
              (List lo parentlevel _lt items : cs)
                | lo == lst
                , parentlevel == level
-               -- add another item to existing list
-               -> do updateState $ \s ->
+               -- A paragraph belonging to the current list level is
+               -- either a new item (preceded by a \listtext group) or a
+               -- continuation paragraph of the current item (no
+               -- \listtext).  This is what allows multi-paragraph list
+               -- items to be parsed correctly.
+               -> do let items' = case items of
+                                    (i:is) | not hadListText
+                                      -> (i <> newbs) : is
+                                    _ -> newbs : items
+                     updateState $ \s ->
                         s{ sListStack =
-                             List lo level listType (newbs:items) : cs }
+                             List lo level listType items' : cs }
                      pure mempty
                | lo /= lst || level < parentlevel
                -- close parent list and add new list
@@ -762,7 +978,7 @@ emitBlocks bs = do
                 $ map addFormatting annotatedToks)
   if gInTable prop
      then do
-       updateState $ \s -> s{ sCurrentCell = sCurrentCell s <> new }
+       appendToTableCell (max 1 $ gTableLevel prop) new
        pure bs
      else do
        pure $ bs <> tbl <> new
@@ -784,26 +1000,47 @@ removeCommonFormatting =
 
 -- {\field{\*\fldinst{HYPERLINK "http://pandoc.org"}}{\fldrslt foo}}
 handleField :: PandocMonad m => Blocks -> [Tok] -> RTFParser m Blocks
-handleField bs
-  (Tok _
-    (Grouped
-     (Tok _ (ControlSymbol '*')
-     :Tok _ (ControlWord "fldinst" Nothing)
-     :Tok _ (Grouped (Tok _ (UnformattedText insttext):rest))
-     :_))
-  :linktoks)
-  | Just linkdest <- getHyperlink insttext
-  = do let linkdest' = case rest of
-                         (Tok _ (ControlSymbol '\\')
-                          : Tok _ (UnformattedText t)
-                          : _) | Just bkmrk <- T.stripPrefix "l" t
-                           -> "#" <> unquote bkmrk
-                         _ -> linkdest
-       modifyGroup $ \g -> g{ gHyperlink = Just linkdest' }
-       result <- foldM processTok bs linktoks
-       modifyGroup $ \g -> g{ gHyperlink = Nothing }
-       return result
-handleField bs _ = pure bs
+handleField bs ts = do
+  let isFieldMod (Tok _ (ControlWord w _)) =
+        w `elem` ["flddirty", "fldedit", "fldlock", "fldpriv"]
+      isFieldMod _ = False
+
+  let instructionTokens (Tok _ (Grouped toks)) = Just toks
+      instructionTokens unformattedTok@(Tok _ (UnformattedText _)) = Just [unformattedTok]
+      instructionTokens _ = Nothing
+  case dropWhile isFieldMod ts of
+    [Tok _ (Grouped
+       (Tok _ (ControlSymbol '*')
+       :Tok _ (ControlWord "fldinst" Nothing)
+       :instrtoks
+       :_)),
+     Tok _ (Grouped
+       (Tok _ (ControlWord "fldrslt" Nothing)
+       :resulttoks))] -> do
+         case instructionTokens instrtoks of
+           Nothing -> pure bs
+           Just instrtoks' ->
+             case getHyperlink instrtoks' of
+               Just linkdest -> do
+                 modifyGroup $ \g -> g{ gHyperlink = Just linkdest }
+                 result <- foldM processTok bs resulttoks
+                 modifyGroup $ \g -> g{ gHyperlink = Nothing }
+                 return result
+               Nothing -> foldM processTok bs resulttoks
+    _ -> pure bs
+
+getHyperlink :: [Tok] -> Maybe Text
+getHyperlink [] = Nothing
+getHyperlink (Tok _ (UnformattedText w) : rest)
+  | Just w' <- unquote <$> T.stripPrefix "HYPERLINK" (T.strip w)
+    = if T.null w'
+         then case rest of
+                (Tok _ (ControlSymbol '\\') : Tok _ (UnformattedText b) : _)
+                  | Just bkmrk <- unquote <$> T.stripPrefix "l " (T.strip b)
+                    -> Just $ "#" <> bkmrk
+                _ -> Just mempty
+         else Just w'
+getHyperlink (_:ts) = getHyperlink ts
 
 unquote :: Text -> Text
 unquote = T.dropWhile (=='"') . T.dropWhileEnd (=='"') . T.strip
@@ -844,6 +1081,48 @@ handleListLevel levelTable (lvl, toks) = do
                    Just numStyle -> Ordered (start,numStyle,Period)
   return $ IntMap.insert lvl listType levelTable
 
+-- Legacy Word-95 style paragraph numbering: {\*\pn ...}.  This
+-- destination configures the auto-number (or bullet) for the current
+-- list paragraph.  Unlike modern lists there is no \listtable, so we
+-- synthesize an entry in the list override table here.  The \ls and
+-- \ilvl that key the table appear inside the \pn group itself, as does
+-- the numbering style (\pnlvlblt for a bullet, otherwise \pndec,
+-- \pnucltr, etc.).  See #11686.
+handlePn :: PandocMonad m => [Tok] -> RTFParser m ()
+handlePn toks = do
+  let ls = headDef 0 [n | Tok _ (ControlWord "ls" (Just n)) <- toks]
+  let lvl = headDef 0 [n | Tok _ (ControlWord "ilvl" (Just n)) <- toks]
+  let start = headDef 1 [n | Tok _ (ControlWord "pnstart" (Just n)) <- toks]
+  let isBullet = not $ null [() | Tok _ (ControlWord "pnlvlblt" _) <- toks]
+  let pnStyle (Tok _ (ControlWord w _)) =
+        case w of
+          "pndec"   -> Just Decimal
+          "pnucltr" -> Just UpperAlpha
+          "pnlcltr" -> Just LowerAlpha
+          "pnucrm"  -> Just UpperRoman
+          "pnlcrm"  -> Just LowerRoman
+          _ -> Nothing
+      pnStyle _ = Nothing
+  let mbNumberStyle
+        | isBullet  = Nothing
+        | otherwise = case mapMaybe pnStyle toks of
+                        (s:_) -> Just s
+                        []    -> Just Decimal -- \pnlvlbody default
+  let listType = case mbNumberStyle of
+                   Nothing -> Bullet
+                   Just numStyle -> Ordered (start, numStyle, Period)
+  -- Legacy writers can pair a generic \listtable entry with a more
+  -- specific \pn destination.  Prefer the type in \pn, which stays in
+  -- effect (auto-numbering or bulleting every paragraph) until reset by
+  -- \pard, and flag it so that each following paragraph becomes its own
+  -- list item.
+  updateState $ \s ->
+    s{ sListOverrideTable =
+         IntMap.insertWith IntMap.union ls
+           (IntMap.singleton lvl listType)
+           (sListOverrideTable s)
+     , sPnActive = True }
+
 handleListOverrideTable :: PandocMonad m => [Tok] -> RTFParser m ()
 handleListOverrideTable toks = mapM_ handleListOverride toks
 
@@ -881,7 +1160,7 @@ parseStyle (Tok _ (Grouped toks)) = do
                   _ -> mempty
   let isBasedOn (Tok _ (ControlWord "sbasedon" (Just _))) = True
       isBasedOn _ = False
-  let styBasedOn = case find isBasedOn toks of
+  let styBasedOn = case L.find isBasedOn toks of
                      Just (Tok _ (ControlWord "sbasedon" (Just i))) -> Just i
                      _ -> Nothing
   let isStyleControl (Tok _ (ControlWord x _)) =
@@ -906,7 +1185,7 @@ hexToWord t = case TR.hexadecimal t of
 
 handlePict :: PandocMonad m => [Tok] -> RTFParser m ()
 handlePict toks = do
-  let pict = foldl' getPictData def toks
+  let pict = L.foldl' getPictData def toks
   let altText = "image"
   let bytes =
         if picBinary pict
@@ -944,14 +1223,8 @@ handlePict toks = do
       _ -> pict
 
 
-getHyperlink :: Text -> Maybe Text
-getHyperlink t =
-  case T.stripPrefix "HYPERLINK" (T.strip t) of
-    Nothing -> Nothing
-    Just rest -> Just $ unquote rest
-
 processFontTable :: [Tok] -> FontTable
-processFontTable = snd . foldl' go (0, mempty)
+processFontTable = snd . L.foldl' go (0, mempty)
  where
   go (fontnum, tbl) (Tok _ tok') =
     case tok' of
@@ -964,7 +1237,7 @@ processFontTable = snd . foldl' go (0, mempty)
      (ControlWord "fdecor" _) -> (fontnum, IntMap.insert fontnum Decor tbl)
      (ControlWord "ftech" _) -> (fontnum, IntMap.insert fontnum Tech tbl)
      (ControlWord "fbidi" _) -> (fontnum, IntMap.insert fontnum Bidi tbl)
-     (Grouped ts) -> foldl' go (fontnum, tbl) ts
+     (Grouped ts) -> L.foldl' go (fontnum, tbl) ts
      _ -> (fontnum, tbl)
 
 defaultAnsiWordToChar :: Word8 -> Char

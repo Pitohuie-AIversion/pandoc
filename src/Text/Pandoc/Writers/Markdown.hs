@@ -21,16 +21,18 @@ module Text.Pandoc.Writers.Markdown (
   writeCommonMark,
   writeMarkua,
   writePlain) where
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Control.Monad (foldM, zipWithM, MonadPlus(..), when, liftM)
 import Control.Monad.Reader ( asks, MonadReader(local) )
 import Control.Monad.State.Strict ( gets, modify )
 import Data.Default
-import Data.List (intersperse, sortOn, union, find)
+import Data.List (intersperse, union, find)
 import Data.List.NonEmpty (nonEmpty, NonEmpty(..))
-import qualified Data.Map as M
-import Data.Maybe (fromMaybe, mapMaybe, isNothing)
+import qualified Data.HashMap.Strict.InsOrd as OM
+import Data.Maybe (fromMaybe, mapMaybe, isNothing, isJust)
 import qualified Data.Set as Set
 import Data.Text (Text)
+import Text.Read (readMaybe)
 import Data.Char (isSpace)
 import qualified Data.Text as T
 import Text.HTML.TagSoup (Tag (..), isTagText, parseTags)
@@ -42,21 +44,23 @@ import Text.Pandoc.Parsing hiding (blankline, blanklines, char, space)
 import Text.DocLayout
 import Text.Pandoc.Shared
 import Text.Pandoc.Writers.Shared
-import Text.Pandoc.Templates (renderTemplate)
 import Text.DocTemplates (Val(..), Context(..), FromContext(..))
 import Text.Pandoc.Walk
 import Text.Pandoc.Writers.HTML (writeHtml5String)
 import Text.Pandoc.Writers.Markdown.Inline (inlineListToMarkdown,
                                             linkAttributes,
                                             attrsToMarkdown,
-                                            attrsToMarkua)
+                                            attrsToMarkua,
+                                            linkDestination)
 import Text.Pandoc.Writers.Markdown.Table (pipeTable, pandocTable)
 import Text.Pandoc.Writers.Markdown.Types (MarkdownVariant(..),
                                            WriterState(..),
                                            WriterEnv(..),
                                            Ref, Refs, MD, evalMD)
+import Skylighting (lookupSyntax)
 
 -- | Convert Pandoc to Markdown.
+{-# SPECIALIZE writeMarkdown :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeMarkdown :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeMarkdown opts document =
   evalMD (pandocToMarkdown opts{
@@ -67,11 +71,13 @@ writeMarkdown opts document =
 
 -- | Convert Pandoc to plain text (like markdown, but without links,
 -- pictures, or inline formatting).
+{-# SPECIALIZE writePlain :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writePlain :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writePlain opts document =
   evalMD (pandocToMarkdown opts document) def{ envVariant = PlainText } def
 
 -- | Convert Pandoc to Commonmark.
+{-# SPECIALIZE writeCommonMark :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeCommonMark :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeCommonMark opts document =
   evalMD (pandocToMarkdown opts' document) def{ envVariant = Commonmark } def
@@ -90,6 +96,7 @@ writeCommonMark opts document =
                      else writerWrapText opts }
 
 -- | Convert Pandoc to Markua.
+{-# SPECIALIZE writeMarkua :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeMarkua :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeMarkua opts document =
   evalMD (pandocToMarkdown opts' document) def{ envVariant = Markua } def
@@ -121,7 +128,7 @@ pandocTitleBlock tit auths dat =
 
 mmdTitleBlock :: Context Text -> Doc Text
 mmdTitleBlock (Context hashmap) =
-  vcat $ map go $ sortOn (T.toCaseFold . fst) $ M.toList hashmap
+  vcat $ map go $ OM.toList hashmap
   where go (k,v) =
           case (text (T.unpack k), v) of
                (k', ListVal xs)
@@ -150,7 +157,7 @@ yamlMetadataBlock v = "---" $$ contextToYaml v $$ "---"
 
 contextToYaml :: Context Text -> Doc Text
 contextToYaml (Context o) =
-  vcat $ map keyvalToYaml $ sortOn (T.toCaseFold . fst) $ M.toList o
+  vcat $ map keyvalToYaml $ OM.toList o
  where
   keyvalToYaml (k,v) =
           case (text (T.unpack k), v) of
@@ -158,7 +165,7 @@ contextToYaml (Context o) =
                  | null vs        -> empty
                  | otherwise      -> (k' <> ":") $$ valToYaml v
                (k', MapVal (Context m))
-                 | M.null m       -> k' <> ": {}"
+                 | OM.null m      -> k' <> ": {}"
                  | otherwise      -> (k' <> ":") $$ nest 2 (valToYaml v)
                (_, SimpleVal x)
                      | isEmpty x  -> empty
@@ -177,12 +184,20 @@ valToYaml (SimpleVal x)
       if hasNewlines x
          then hang 0 ("|" <> cr) x
          else case x of
-                Text _ t | isSpecialString t ->
+                Text _ t | isSpecialString t || looksLikeNumber t ->
                          "\"" <> fmap escapeInDoubleQuotes x <> "\""
                 _ | isNothing (foldM needsDoubleQuotes True x) ->
                          "\"" <> fmap escapeInDoubleQuotes x <> "\""
                   | otherwise -> x
     where
+      -- we need to put quotes around numbers that begin with 0
+      -- or have decimal points, because their YAML renderings
+      -- may differ. See #11715.
+      looksLikeNumber t = case readMaybe (T.unpack t) of
+                     Nothing -> False
+                     Just (_ :: Double) ->
+                       (T.any (== '.') t && T.takeEnd 1 t == "0") ||
+                       T.take 1 t == "0"
       isSpecialString t = Set.member t specialStrings
       specialStrings = Set.fromList
        ["y", "Y", "yes", "Yes", "YES", "n", "N",
@@ -211,9 +226,6 @@ valToYaml _ = empty
 -- | Return markdown representation of document.
 pandocToMarkdown :: PandocMonad m => WriterOptions -> Pandoc -> MD m Text
 pandocToMarkdown opts (Pandoc meta blocks) = do
-  let colwidth = if writerWrapText opts == WrapAuto
-                    then Just $ writerColumns opts
-                    else Nothing
   variant <- asks envVariant
   metadata <- metaToContext'
                (blockListToMarkdown opts)
@@ -261,10 +273,7 @@ pandocToMarkdown opts (Pandoc meta blocks) = do
                      then id
                      else defField "titleblock" titleblock)
                $ addVariablesToContext opts metadata
-  return $ render colwidth $
-    case writerTemplate opts of
-       Nothing  -> main
-       Just tpl -> renderTemplate tpl context
+  return $ renderWithTemplate opts context main
 
 -- | Return markdown representation of reference key table.
 refsToMarkdown :: PandocMonad m => WriterOptions -> Refs -> MD m (Doc Text)
@@ -280,16 +289,26 @@ keyToMarkdown opts (label', (src, tit), attr) = do
                 then empty
                 else space <> "\"" <> literal tit <> "\""
   return $ nest 2 $ hang 2
-            ("[" <> literal label' <> "]:" <> space) (literal src <> tit')
+            ("[" <> literal label' <> "]:" <> space)
+            (literal (linkDestination src) <> tit')
             <+> linkAttributes opts attr
 
--- | Return markdown representation of notes.
-notesToMarkdown :: PandocMonad m => WriterOptions -> [[Block]] -> MD m (Doc Text)
-notesToMarkdown opts notes = do
-  n <- gets stNoteNum
-  notes' <- zipWithM (noteToMarkdown opts) [n..] notes
-  modify $ \st -> st { stNoteNum = stNoteNum st + length notes }
-  return $ vsep notes'
+-- | Return markdown representation of the collected notes, clearing
+-- them from the state. Rendering a note may add further notes to the
+-- state (notes nested inside notes); keep going until all of them
+-- have been rendered.
+notesToMarkdown :: PandocMonad m => WriterOptions -> MD m (Doc Text)
+notesToMarkdown opts = vsep <$> go
+  where
+    go = do
+      notes <- gets (reverse . stNotes)
+      if null notes
+        then return []
+        else do
+          n <- gets stNoteNum
+          modify $ \st -> st { stNotes = [], stNoteNum = n + length notes }
+          docs <- zipWithM (noteToMarkdown opts) [n..] notes
+          (docs ++) <$> go
 
 -- | Return markdown representation of a note.
 noteToMarkdown :: PandocMonad m => WriterOptions -> Int -> [Block] -> MD m (Doc Text)
@@ -335,8 +354,7 @@ beginsWithOrderedListMarker str =
 
 notesAndRefs :: PandocMonad m => WriterOptions -> MD m (Doc Text)
 notesAndRefs opts = do
-  notes' <- gets stNotes >>= notesToMarkdown opts . reverse
-  modify $ \s -> s { stNotes = [] }
+  notes' <- notesToMarkdown opts
   refs' <- gets stRefs >>= refsToMarkdown opts . reverse
   modify $ \s -> s { stPrevRefs = stPrevRefs s ++ stRefs s
                    , stRefs = []}
@@ -376,15 +394,10 @@ blockToMarkdown' opts (Div attrs@(_,classes,_) bs)
   | isEnabled Ext_alerts opts
   , (cls:_) <- classes
   , cls `elem` ["note", "tip", "warning", "caution", "important"]
-  , (Div ("", ["title"], []) _ : Para ils : bs') <- bs
-   = blockToMarkdown' opts $ BlockQuote $
-       (Para (RawInline (Format "markdown") (case cls of
-         "note" -> "[!NOTE]\n"
-         "tip" -> "[!TIP]\n"
-         "warning" -> "[!WARNING]\n"
-         "caution" -> "[!CAUTION]\n"
-         "important" -> "[!IMPORTANT]\n"
-         _ -> "[!NOTE]\n") : ils)) : bs'
+  , (Div ("", ["title"], []) _ : bs') <- bs = do
+    contents <- blockListToMarkdown opts bs'
+    let alertLabel = literal $ "[!" <> T.toUpper cls <> "]"
+    pure $ text "> " <> alertLabel $$ prefixed "> " contents $$ blankline
   | otherwise = do
     contents <- blockListToMarkdown opts bs
     variant <- asks envVariant
@@ -424,28 +437,39 @@ blockToMarkdown' opts (Div attrs@(_,classes,_) bs)
          where (id',classes',kvs') = attrs
                attrs' = (id',classes',("markdown","1"):kvs')
 blockToMarkdown' opts (Plain inlines) = do
-  -- escape if para starts with ordered list marker
+  -- escape if a line starts with a list marker.  This must be done at the
+  -- start of every line, not just the start of the block: a sublist can
+  -- interrupt a list item's text after a LineBreak, so an unescaped marker
+  -- there would be read back as a nested list, destroying the LineBreak.
   variant <- asks envVariant
   let escapeMarker = T.concatMap $ \x -> if T.any (== x) ".()"
                                          then T.pack ['\\', x]
                                          else T.singleton x
   let startsWithSpace (Space:_)     = True
       startsWithSpace (SoftBreak:_) = True
+      startsWithSpace (LineBreak:_) = True
       startsWithSpace _             = False
+  let escapeLineStart ils =
+        case ils of
+          (Str t:ys)
+            | null ys || startsWithSpace ys
+            , beginsWithOrderedListMarker t
+            -> RawInline (Format "markdown") (escapeMarker t):ys
+          (Str t:_)
+            | t == "+" || t == "-" ||
+              (t == "%" && isEnabled Ext_pandoc_title_block opts &&
+                           isEnabled Ext_all_symbols_escapable opts)
+            -> RawInline (Format "markdown") "\\" : ils
+          _ -> ils
+  -- apply escapeLineStart to the head of the list, then after each LineBreak
+  let go ils = case ils of
+                 []             -> []
+                 (LineBreak:ys) -> LineBreak : go (escapeLineStart ys)
+                 (y:ys)         -> y : go ys
   let inlines' =
         if variant == PlainText
            then inlines
-           else case inlines of
-                  (Str t:ys)
-                    | null ys || startsWithSpace ys
-                    , beginsWithOrderedListMarker t
-                    -> RawInline (Format "markdown") (escapeMarker t):ys
-                  (Str t:_)
-                    | t == "+" || t == "-" ||
-                      (t == "%" && isEnabled Ext_pandoc_title_block opts &&
-                                   isEnabled Ext_all_symbols_escapable opts)
-                    -> RawInline (Format "markdown") "\\" : inlines
-                  _ -> inlines
+           else go (escapeLineStart inlines)
   contents <- inlineListToMarkdown opts inlines'
   return $ contents <> cr
 blockToMarkdown' opts (Para inlines) =
@@ -529,15 +553,18 @@ blockToMarkdown' opts (Header level attr inlines) = do
                        isEnabled Ext_attributes opts ->
                                     space <> attrsToMarkdown opts attr
                      | otherwise -> empty
-  contents <- inlineListToMarkdown opts $
-                 -- ensure no newlines; see #3736
-                 walk lineBreakToSpace $
+  let setext = level <= 2 && (writerSetextHeaders opts ||
+                              (variant == Commonmark &&
+                               hasLineBreaks inlines)) -- #11341
+  -- Suppress breaks while writing the heading, not in notes rendered later.
+  let singleLine = not (variant == Commonmark && setext)
+  contents <- local (\env -> env{ envSingleLine = singleLine }) $
+                 inlineListToMarkdown opts $
                    if level == 1 && variant == PlainText &&
                       isEnabled Ext_gutenberg opts
                       then capitalize inlines
                       else inlines
 
-  let setext = writerSetextHeaders opts
   when (not setext && isEnabled Ext_literate_haskell opts) $
     report $ ATXHeadingInLHS level (render Nothing contents)
 
@@ -579,7 +606,10 @@ blockToMarkdown' opts (CodeBlock attribs str) = do
           tildes <> attrs <> cr <> literal str <> cr <> tildes <> blankline
      _ | variant == Markua -> blankline <> attrsToMarkua opts attribs <> cr <> backticks <> cr <>
                                 literal str <> cr <> backticks <> cr <> blankline
-       | otherwise -> nest (writerTabStop opts) (literal str) <> blankline
+       | otherwise -> -- don't use nest: see #11542
+           let addIndent "" = "\n"
+               addIndent x  = (T.replicate (writerTabStop opts) " ") <> x <> "\n"
+          in  literal (mconcat $ map addIndent (T.lines str)) $$ blankline
    where
      endlineLen c = maybe 3 ((+1) . maximum) $ nonEmpty
                         [T.length ln
@@ -594,9 +624,12 @@ blockToMarkdown' opts (CodeBlock attribs str) = do
                  then nowrap $ " " <> classOrAttrsToMarkdown opts attribs
                  else
                    let (_,cls,_) = attribs
-                    in case getLangFromClasses cls of
+                    in case getLangFromClasses opts cls of
                               Just l -> " " <> literal l
-                              Nothing -> empty
+                              Nothing -> -- see #11987
+                                case cls of
+                                  l:_ -> literal l
+                                  [] -> empty
 blockToMarkdown' opts (BlockQuote blocks) = do
   variant <- asks envVariant
   -- if we're writing literate haskell, put a space before the bird tracks
@@ -607,10 +640,13 @@ blockToMarkdown' opts (BlockQuote blocks) = do
         | otherwise            = "> "
   contents <- blockListToMarkdown opts blocks
   return $ text leader <> prefixed leader contents <> blankline
-blockToMarkdown' opts t@(Table (ident,_,_) blkCapt specs thead tbody tfoot) = do
+blockToMarkdown' opts t@(Table attr blkCapt specs thead tbody tfoot) = do
   let (caption, aligns, widths, headers, rows) = toLegacyTable blkCapt specs thead tbody tfoot
   let isColRowSpans (Cell _ _ rs cs _) = rs > 1 || cs > 1
   let rowHasColRowSpans (Row _ cs) = any isColRowSpans cs
+  let hasFooter = case tfoot of
+                    TableFoot _ [] -> False
+                    _ -> True
   let tbodyHasColRowSpans (TableBody _ _ rhs rs) =
         any rowHasColRowSpans rhs || any rowHasColRowSpans rs
   let theadHasColRowSpans (TableHead _ rs) = any rowHasColRowSpans rs
@@ -621,16 +657,17 @@ blockToMarkdown' opts t@(Table (ident,_,_) blkCapt specs thead tbody tfoot) = do
   let numcols = maximum (length aligns :| length widths :
                            map length (headers:rows))
   caption' <- inlineListToMarkdown opts caption
-  let caption'' = if T.null ident
+  let caption'' = if attr == nullAttr
                      then caption'
-                     else caption' <+> attrsToMarkdown opts (ident,[],[])
+                     else caption' <+> attrsToMarkdown opts attr
   let caption'''
         | null caption = blankline
         | isEnabled Ext_table_captions opts
         = blankline $$ (": " <> caption'') $$ blankline
         | otherwise = blankline $$ caption'' $$ blankline
   let hasSimpleCells = onlySimpleTableCells $ headers : rows
-  let isSimple = hasSimpleCells && all (==0) widths && not hasColRowSpans
+  let isSimple = hasSimpleCells && not hasFooter &&
+                 all (==0) widths && not hasColRowSpans
   let isPlainBlock (Plain _) = True
       isPlainBlock _         = False
   let hasBlocks = not (all (all (all isPlainBlock)) $ headers:rows)
@@ -643,50 +680,45 @@ blockToMarkdown' opts t@(Table (ident,_,_) blkCapt specs thead tbody tfoot) = do
   let widths' = case numcols - length widths of
                      x | x > 0 -> widths ++ replicate x 0.0
                        | otherwise -> widths
+  let mkTable f = do
+       rawHeaders <- padRow <$> mapM (blockListToMarkdown opts) headers
+       rawRows <- mapM (fmap padRow . mapM (blockListToMarkdown opts)) rows
+       f (all null headers) aligns' widths' rawHeaders rawRows
   case True of
      _ | isSimple &&
          isEnabled Ext_simple_tables opts -> do
-           rawHeaders <- padRow <$> mapM (blockListToMarkdown opts) headers
-           rawRows <- mapM (fmap padRow . mapM (blockListToMarkdown opts))
-                      rows
-           tbl <- pandocTable opts False (all null headers)
-                      aligns' widths' rawHeaders rawRows
+           tbl <- mkTable (pandocTable opts False)
            return $ nest 2 (tbl $$ caption''') $$ blankline
        | isSimple &&
          isEnabled Ext_pipe_tables opts -> do
-           rawHeaders <- padRow <$> mapM (blockListToMarkdown opts) headers
-           rawRows <- mapM (fmap padRow . mapM (blockListToMarkdown opts))
-                      rows
-           tbl <- pipeTable opts (all null headers) aligns' widths'
-                     rawHeaders rawRows
+           tbl <- mkTable (pipeTable opts)
            return $ (tbl $$ caption''') $$ blankline
-       | not (hasBlocks || hasColRowSpans) &&
+       | not (hasBlocks || hasColRowSpans || hasFooter || null rows) &&
          isEnabled Ext_multiline_tables opts -> do
-           rawHeaders <- padRow <$> mapM (blockListToMarkdown opts) headers
-           rawRows <- mapM (fmap padRow . mapM (blockListToMarkdown opts))
-                      rows
-           tbl <- pandocTable opts True (all null headers)
-                     aligns' widths' rawHeaders rawRows
+           tbl <- mkTable (pandocTable opts True)
            return $ nest 2 (tbl $$ caption''') $$ blankline
-       | isEnabled Ext_grid_tables opts &&
-          (hasColRowSpans || writerColumns opts >= 8 * numcols) -> do
+       | isEnabled Ext_grid_tables opts -> do
            tbl <- gridTable opts blockListToMarkdown
                      specs thead tbody tfoot
            return $ (tbl $$ caption''') $$ blankline
        | hasSimpleCells,
          not hasColRowSpans,
          isEnabled Ext_pipe_tables opts -> do
-           rawHeaders <- padRow <$> mapM (blockListToMarkdown opts) headers
-           rawRows <- mapM (fmap padRow . mapM (blockListToMarkdown opts))
-                      rows
-           tbl <- pipeTable opts (all null headers) aligns' widths'
-                    rawHeaders rawRows
+           tbl <- mkTable (pipeTable opts)
            return $ (tbl $$ caption''') $$ blankline
        | isEnabled Ext_raw_html opts -> do -- HTML fallback
            tbl <- literal . removeBlankLinesInHTML <$>
                      writeHtml5String opts{ writerTemplate = Nothing }
                      (Pandoc nullMeta [t])
            return $ tbl $$ blankline  -- caption is in the HTML table
+       | hasSimpleCells,
+         hasColRowSpans,
+         isEnabled Ext_pipe_tables opts -> do
+           -- In this case an approximate pipe table will be rendered,
+           -- without col/row spans. This is better than nothing, since
+           -- we have no other way to render the table correctly (#11128).
+           tbl <- mkTable (pipeTable opts)
+           return $ (tbl $$ caption''') $$ blankline
        | otherwise
          -> do
            report (BlockNotRendered t)
@@ -711,43 +743,40 @@ blockToMarkdown' opts (OrderedList (start,sty,delim) items) = do
              | otherwise = DefaultDelim
   let attribs = (start', sty', delim')
   let markers  = orderedListMarkers attribs
-  let markers' = case variant of
-                        Markua -> markers
-                        _ -> map (\m -> if T.length m < 3
-                                   then m <> T.replicate (3 - T.length m) " "
-                                   else m) markers
   contents <- inList $
-              zipWithM (orderedListItemToMarkdown opts) markers' items
+              zipWithM (orderedListItemToMarkdown opts) markers items
   return $ (if isTightList items then vcat else vsep) contents <> blankline
 blockToMarkdown' opts (DefinitionList items) = do
   contents <- inList $ mapM (definitionListItemToMarkdown opts) items
   return $ mconcat contents <> blankline
 blockToMarkdown' opts (Figure figattr capt body) = do
   let combinedAttr imgattr = case imgattr of
-        ("", cls, kv)
-          | (figid, [], []) <- figattr -> Just (figid, cls, kv)
-        _ -> Nothing
-  let combinedAlt alt = case capt of
-        Caption Nothing [] -> if null alt
-                              then Just [Str "image"]
-                              else Just alt
-        Caption Nothing [Plain captInlines]
-          | null alt || stringify captInlines == stringify alt
-            -> Just captInlines
-        Caption Nothing [Para captInlines]
-          | null alt || stringify captInlines == stringify alt
-            -> Just captInlines
+        ("", cls, kvs)
+          | (figid, [], []) <- figattr
+            -> Just (figid, cls, [(k,v) | (k,v) <- kvs
+                                        , k /= "alt" ||
+                                          v /= "" && v /= trim (stringify capt)])
         _ -> Nothing
   case body of
     [Plain [Image imgAttr alt (src, ttl)]]
       | isEnabled Ext_implicit_figures opts
-      , Just descr    <- combinedAlt alt
       , Just imgAttr' <- combinedAttr imgAttr
       , isEnabled Ext_link_attributes opts || imgAttr' == nullAttr
         -> do
           -- use implicit figures if possible
           let tgt' = (src, fromMaybe ttl $ T.stripPrefix "fig:" ttl)
-          contents <- inlineListToMarkdown opts [Image imgAttr' descr tgt']
+          let descr = case capt of
+                        Caption _ bs -> blocksToInlines bs
+          -- add alt attribute if image description different from caption,
+          -- so this won't be lost:
+          let imgAttr'' = case imgAttr' of
+                            (i,c,kv)
+                              | not (null alt)
+                              , Nothing <- lookup "alt" kv
+                              , stringifyInlines descr /= stringifyInlines alt ->
+                                 (i, c, ("alt", stringifyInlines alt) : kv)
+                            _ -> imgAttr'
+          contents <- inlineListToMarkdown opts [Image imgAttr'' descr tgt']
           return $ contents <> blankline
     _ ->
       -- fallback to raw html if possible or div otherwise
@@ -828,15 +857,18 @@ orderedListItemToMarkdown opts marker bs = do
   let exts = writerExtensions opts
   contents <- blockListToMarkdown opts $ taskListItemToAscii exts bs
   variant <- asks envVariant
+  let beginsWithCodeBlock = case bs of
+                             CodeBlock{} : _ -> True
+                             _ -> False
   let sps = case writerTabStop opts - T.length marker of
-                   n | n > 0 -> literal $ T.replicate n " "
-                   _ -> literal " "
+                   _ | beginsWithCodeBlock -> 1 -- see #11762
+                   _ | variant == Markua -> 1
+                   n | n > 0 -> n
+                   _ -> 1
   let ind = if isEnabled Ext_four_space_rule opts
                then writerTabStop opts
-               else max (writerTabStop opts) (T.length marker + 1)
-  let start = case variant of
-              Markua -> literal marker <> " "
-              _      -> literal marker <> sps
+               else T.length marker + sps
+  let start = literal marker <> literal (T.replicate sps " ")
   -- remove trailing blank line if item ends with a tight list
   let contents' = if itemEndsWithTightList bs
                      then chomp contents <> cr
@@ -860,8 +892,10 @@ definitionListItemToMarkdown opts (label, defs) = do
                         _ -> ":"
        let leadingChars = case tabStop of
                             -- Always use two leading characters for Markua
-                            n | n >= 2 && variant /= Markua -> n
-                            _ -> 2
+                            n | variant == Markua -> 2
+                              | isEnabled Ext_four_space_rule opts
+                              , n >= 2 -> n
+                              | otherwise -> 2
        let sps = literal $ T.replicate (leadingChars - 1) " "
        let isTight = case defs of
                         ((Plain _ : _): _) -> True
@@ -929,11 +963,6 @@ blockListToMarkdown opts blocks = do
         | otherwise                   = RawBlock "markdown" "&nbsp;\n"
   mconcat <$> mapM (blockToMarkdown opts) (fixBlocks blocks)
 
-lineBreakToSpace :: Inline -> Inline
-lineBreakToSpace LineBreak = Space
-lineBreakToSpace SoftBreak = Space
-lineBreakToSpace x         = x
-
 removeBlankLinesInHTML :: Text -> Text
 removeBlankLinesInHTML = T.pack . go False . T.unpack
   where go _ [] = []
@@ -951,11 +980,11 @@ computeDivNestingLevel = foldr go 0
 
 -- Identify the class in a list of classes that corresponds to
 -- the language syntax.  language-X turns to X.
-getLangFromClasses :: [Text] -> Maybe Text
-getLangFromClasses cs =
+getLangFromClasses :: WriterOptions -> [Text] -> Maybe Text
+getLangFromClasses opts cs =
   case find ("language-" `T.isPrefixOf`) cs of
     Just x -> Just (T.drop 9 x)
     Nothing ->
-      case filter (/= "sourceCode") cs of
+      case [x | x <- cs, isJust (lookupSyntax x (writerSyntaxMap opts))] of
         (x:_) -> Just x
         [] -> Nothing

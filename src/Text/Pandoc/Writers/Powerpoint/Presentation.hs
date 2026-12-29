@@ -61,8 +61,10 @@ import Text.Pandoc.Writers.Shared (lookupMetaInlines, lookupMetaBlocks
                                  , lookupMetaString, toTableOfContents
                                  , toLegacyTable)
 import qualified Data.Map as M
+import qualified Text.Pandoc.MetaFields as MF
 import qualified Data.Set as S
 import Data.Maybe (maybeToList, fromMaybe, listToMaybe, isNothing)
+import Data.Monoid (Any(..))
 import Text.Pandoc.Highlighting
 import qualified Data.Text as T
 import Control.Applicative ((<|>))
@@ -176,11 +178,6 @@ runPres :: WriterEnv -> WriterState -> Pres a -> (a, [LogMessage])
 runPres env st p = (pres, reverse $ stLog finalSt)
   where (pres, finalSt) = runState (runReaderT p env) st
 
--- GHC 7.8 will still complain about concat <$> mapM unless we specify
--- Functor. We can get rid of this when we stop supporting GHC 7.8.
-concatMapM        :: (Monad m) => (a -> m [b]) -> [a] -> m [b]
-concatMapM f xs   =  liftM concat (mapM f xs)
-
 type Pixels = Integer
 
 data Presentation = Presentation DocProps [Slide]
@@ -192,6 +189,7 @@ data DocProps = DocProps { dcTitle :: Maybe T.Text
                          , dcKeywords :: Maybe [T.Text]
                          , dcDescription :: Maybe T.Text
                          , cpCategory :: Maybe T.Text
+                         , dcLanguage :: Maybe T.Text
                          , dcDate :: Maybe T.Text
                          , customProperties :: Maybe [(T.Text, T.Text)]
                          } deriving (Show, Eq)
@@ -201,6 +199,7 @@ data Slide = Slide { slideId :: SlideId
                    , slideLayout :: Layout
                    , slideSpeakerNotes :: SpeakerNotes
                    , slideBackgroundImage :: Maybe FilePath
+                   , slideHidden :: Bool
                    } deriving (Show, Eq)
 
 newtype SlideId = SlideId T.Text
@@ -348,7 +347,7 @@ instance Default PicProps where
 --------------------------------------------------
 
 inlinesToParElems :: [Inline] -> Pres [ParaElem]
-inlinesToParElems = concatMapM inlineToParElems
+inlinesToParElems = fmap mconcat . mapM inlineToParElems
 
 inlineToParElems :: Inline -> Pres [ParaElem]
 inlineToParElems (Str s) = do
@@ -484,7 +483,7 @@ blockToParagraphs (BlockQuote blks) =
                                                  , pPropIndent = Just 0
                                                  }
                 , envRunProps = (envRunProps r){rPropForceSize = Just blockQuoteSize}})$
-  concatMapM blockToParagraphs blks
+  mconcat <$> mapM blockToParagraphs blks
 -- TODO: work out the format
 blockToParagraphs blk@(RawBlock _ _) = do addLogMessage $ BlockNotRendered blk
                                           return []
@@ -508,7 +507,7 @@ blockToParagraphs (BulletList blksLst) = do
                                            , pPropIndent = Nothing
                                            , pPropIncremental = incremental
                                            }}) $
-    concatMapM multiParList blksLst
+    mconcat <$> mapM multiParList blksLst
 blockToParagraphs (OrderedList listAttr blksLst) = do
   pProps <- asks envParaProps
   incremental <- listShouldBeIncremental
@@ -518,7 +517,7 @@ blockToParagraphs (OrderedList listAttr blksLst) = do
                                            , pPropIndent = Nothing
                                            , pPropIncremental = incremental
                                            }}) $
-    concatMapM multiParList blksLst
+    mconcat <$> mapM multiParList blksLst
 blockToParagraphs (DefinitionList entries) = do
   incremental <- listShouldBeIncremental
   let go :: ([Inline], [[Block]]) -> Pres [Paragraph]
@@ -526,11 +525,12 @@ blockToParagraphs (DefinitionList entries) = do
         term <-blockToParagraphs $ Para [Strong ils]
         -- For now, we'll treat each definition term as a
         -- blockquote. We can extend this further later.
-        definition <- concatMapM (blockToParagraphs . BlockQuote) blksLst
+        definition <-
+          mconcat <$> mapM (blockToParagraphs . BlockQuote) blksLst
         return $ term ++ definition
   local (\env -> env {envParaProps =
                        (envParaProps env) {pPropIncremental = incremental}})
-    $ concatMapM go entries
+    $ mconcat <$> mapM go entries
 blockToParagraphs (Div (_, classes, _) blks) = let
   hasIncremental = "incremental" `elem` classes
   hasNonIncremental = "nonincremental" `elem` classes
@@ -538,7 +538,7 @@ blockToParagraphs (Div (_, classes, _) blks) = let
                    | hasNonIncremental -> Just InNonIncremental
                    | otherwise -> Nothing
   addIncremental env = env { envInIncrementalDiv = incremental }
-  in local addIncremental (concatMapM blockToParagraphs blks)
+  in local addIncremental (mconcat <$> mapM blockToParagraphs blks)
 blockToParagraphs (Figure attr capt blks) = -- This never seems to be used:
   blockToParagraphs (Shared.figureDiv attr capt blks)
 blockToParagraphs hr@HorizontalRule = notRendered hr
@@ -555,7 +555,14 @@ multiParList :: [Block] -> Pres [Paragraph]
 multiParList [] = return []
 multiParList (b:bs) = do
   pProps <- asks envParaProps
-  p <- blockToParagraphs b
+  let b' = case b of
+             -- see #12231; workaround to avoid code font for list marker:
+             Plain ils@(Code{}:_) ->
+               Plain (Str "\8203":ils)
+             Para ils@(Code{}:_) ->
+               Para (Str "\8203":ils)
+             _ -> b
+  p <- blockToParagraphs b'
   let level = pPropLevel pProps
   ps <- local (\env -> env
                 { envParaProps = pProps
@@ -563,7 +570,7 @@ multiParList (b:bs) = do
                   , pPropLevel = level + 1
                   }
                 })
-        $ concatMapM blockToParagraphs bs
+        $ mconcat <$> mapM blockToParagraphs bs
   return $ p ++ ps
 
 cellToParagraphs :: Alignment -> SimpleCell -> Pres [Paragraph]
@@ -701,12 +708,14 @@ splitBlocks' cur acc (tbl@Table{} : blks) = do
   let (nts, blks') = span isNotesDiv blks
   case cur of
     [Header n _ _] | n == slideLevel || slideLevel == 0 ->
-                            splitBlocks' [] (acc ++ [cur ++ [tbl] ++ nts]) blks'
-    _ -> splitBlocks' []
-         (if any notText cur
-          then acc ++ ([cur | not (null cur)]) ++ [tbl : nts]
-          else acc ++ ([cur ++ [tbl] ++ nts]))
-         blks'
+                            -- Header + table: add to current and continue accumulating
+                            splitBlocks' (cur ++ [tbl] ++ nts) acc blks'
+    _ -> let (newCur, newAcc) = if any notText cur
+                                -- Current has notText: save current, table starts new
+                                then ([tbl] ++ nts, acc ++ ([cur | not (null cur)]))
+                                -- Current is text-only: add table to current and continue
+                                else (cur ++ [tbl] ++ nts, acc)
+         in splitBlocks' newCur newAcc blks'
 splitBlocks' cur acc (d@(Div (_, classes, _) _): blks) | "columns" `elem` classes =  do
   slideLevel <- asks envSlideLevel
   let (nts, blks') = span isNotesDiv blks
@@ -727,6 +736,7 @@ bodyBlocksToSlide _ (blk : blks) spkNotes
   , "columns" `elem` classes
   , Div (_, clsL, _) blksL : Div (_, clsR, _) blksR : remaining <- divBlks
   , "column" `elem` clsL, "column" `elem` clsR = do
+      -- At least 2 column elements
       mapM_ (addLogMessage . BlockNotRendered) (blks ++ remaining)
       let mkTwoColumn left right = do
             blksL' <- join . take 1 <$> splitBlocks left
@@ -739,6 +749,7 @@ bodyBlocksToSlide _ (blk : blks) spkNotes
               (TwoColumnSlide [] shapesL shapesR)
               spkNotes
               Nothing
+              False
       let mkComparison blksL1  blksL2 blksR1 blksR2 = do
             shapesL1 <- blocksToShapes blksL1
             shapesL2 <- blocksToShapes blksL2
@@ -750,16 +761,27 @@ bodyBlocksToSlide _ (blk : blks) spkNotes
               (ComparisonSlide [] (shapesL1, shapesL2) (shapesR1, shapesR2))
               spkNotes
               Nothing
+              False
       let (blksL1, blksL2) = break notText blksL
           (blksR1, blksR2) = break notText blksR
       if (any null [blksL1, blksL2]) && (any null [blksR1, blksR2])
       then mkTwoColumn blksL blksR
       else mkComparison blksL1 blksL2 blksR1 blksR2
+  | Div (_, classes, _) divBlks <- blk
+  , "columns" `elem` classes
+  , Div (_, cls, _) columnBlks : remaining <- divBlks
+  , "column" `elem` cls = do
+      -- Only 1 column element.
+      mapM_ (addLogMessage . BlockNotRendered) (blks ++ remaining)
+      clBlks' <- join . take 1 <$> splitBlocks columnBlks
+      shapes <- blocksToShapes clBlks'
+      sldId <- asks envCurSlideId
+      return $ Slide sldId (ContentSlide [] shapes) spkNotes Nothing False
 bodyBlocksToSlide _ (blk : blks) spkNotes = do
       sldId <- asks envCurSlideId
       inNoteSlide <- asks envInNoteSlide
       let mkSlide s =
-            Slide sldId s spkNotes Nothing
+            Slide sldId s spkNotes Nothing False
       if inNoteSlide
       then mkSlide . ContentSlide [] <$>
           forceFontSize noteSize (blocksToShapes (blk : blks))
@@ -768,13 +790,22 @@ bodyBlocksToSlide _ (blk : blks) spkNotes = do
           if makesBlankSlide (blk : blks)
           then pure (mkSlide BlankSlide)
           else mkSlide . ContentSlide [] <$> blocksToShapes (blk : blks)
+        -- Check if there's a table in the content
+        hasTable = any isTable (blk : blks)
+          where
+            isTable Table{} = True
+            isTable _ = False
         in case break notText (blk : blks) of
           ([], _) -> contentOrBlankSlide
           (_, []) -> contentOrBlankSlide
-          (textBlocks, contentBlocks) -> do
-            textShapes <- blocksToShapes textBlocks
-            contentShapes <- blocksToShapes contentBlocks
-            return (mkSlide (ContentWithCaptionSlide [] textShapes contentShapes))
+          (textBlocks, contentBlocks)
+            -- When there's a table with surrounding text, use ContentSlide
+            -- to keep everything in one column with proper vertical stacking
+            | hasTable -> mkSlide . ContentSlide [] <$> blocksToShapes (blk : blks)
+            | otherwise -> do
+                textShapes <- blocksToShapes textBlocks
+                contentShapes <- blocksToShapes contentBlocks
+                return (mkSlide (ContentWithCaptionSlide [] textShapes contentShapes))
 bodyBlocksToSlide _ [] spkNotes = do
   sldId <- asks envCurSlideId
   return $
@@ -783,14 +814,15 @@ bodyBlocksToSlide _ [] spkNotes = do
     BlankSlide
     spkNotes
     Nothing
+    False
 
 blocksToSlide' :: Int -> [Block] -> SpeakerNotes -> Pres Slide
-blocksToSlide' lvl (Header n (ident, _, attributes) ils : blks) spkNotes
+blocksToSlide' lvl (Header n (ident, classes, attributes) ils : blks) spkNotes
   | n < lvl = do
       registerAnchorId ident
       sldId <- asks envCurSlideId
       hdr <- inlinesToParElems ils
-      return $ Slide sldId (TitleSlide hdr) spkNotes backgroundImage
+      return $ Slide sldId (TitleSlide hdr) spkNotes backgroundImage hidden
   | n == lvl || lvl == 0 = do
       registerAnchorId ident
       hdr <- inlinesToParElems ils
@@ -804,8 +836,11 @@ blocksToSlide' lvl (Header n (ident, _, attributes) ils : blks) spkNotes
             ContentWithCaptionSlide _ text content -> ContentWithCaptionSlide hdr text content
             BlankSlide -> if all inlineIsBlank ils then BlankSlide else ContentSlide hdr []
             layout'                     -> layout'
-      return $ slide{slideLayout = layout, slideBackgroundImage = backgroundImage}
+      return $ slide{ slideLayout = layout
+                    , slideBackgroundImage = backgroundImage
+                    , slideHidden = hidden }
   where
+    hidden = "hidden" `elem` classes
     backgroundImage = T.unpack <$> (lookup "background-image" attributes
                                    <|> lookup "data-background-image" attributes)
 blocksToSlide' lvl blks spkNotes = bodyBlocksToSlide lvl blks spkNotes
@@ -813,7 +848,7 @@ blocksToSlide' lvl blks spkNotes = bodyBlocksToSlide lvl blks spkNotes
 blockToSpeakerNotes :: Block -> Pres SpeakerNotes
 blockToSpeakerNotes (Div (_, ["notes"], _) blks) =
   local (\env -> env{envInSpeakerNotes=True}) $
-  SpeakerNotes <$> concatMapM blockToParagraphs blks
+  SpeakerNotes . mconcat <$> mapM blockToParagraphs blks
 blockToSpeakerNotes _ = return mempty
 
 handleSpeakerNotes :: Block -> Pres ()
@@ -827,11 +862,14 @@ handleAndFilterSpeakerNotes' blks = do
   return $ filter (not . isNotesDiv) blks
 
 handleAndFilterSpeakerNotes :: [Block] -> Pres ([Block], SpeakerNotes)
-handleAndFilterSpeakerNotes blks = do
-  modify $ \st -> st{stSpeakerNotes = mempty}
-  blks' <- walkM handleAndFilterSpeakerNotes' blks
-  spkNotes <- gets stSpeakerNotes
-  return (blks', spkNotes)
+handleAndFilterSpeakerNotes blks
+  -- avoid an expensive walk in the common case of no notes divs:
+  | not (getAny (query (Any . isNotesDiv) blks)) = return (blks, mempty)
+  | otherwise = do
+      modify $ \st -> st{stSpeakerNotes = mempty}
+      blks' <- walkM handleAndFilterSpeakerNotes' blks
+      spkNotes <- gets stSpeakerNotes
+      return (blks', spkNotes)
 
 blocksToSlide :: [Block] -> Pres Slide
 blocksToSlide blks = do
@@ -880,6 +918,12 @@ getMetaSlide  = do
   subtitle <- inlinesToParElems $ lookupMetaInlines "subtitle" meta
   authors <- mapM inlinesToParElems $ docAuthors meta
   date <- inlinesToParElems $ docDate meta
+  -- Get speaker notes from metadata "notes" field
+  let notesBlocks = lookupMetaBlocks "notes" meta
+  speakerNotes <- if null notesBlocks
+                  then return mempty
+                  else local (\env -> env{envInSpeakerNotes=True}) $
+                       SpeakerNotes . mconcat <$> mapM blockToParagraphs notesBlocks
   if null title && null subtitle && null authors && null date
     then return Nothing
     else return $
@@ -887,14 +931,15 @@ getMetaSlide  = do
          Slide
          metadataSlideId
          (MetadataSlide title subtitle authors date)
-         mempty
+         speakerNotes
          Nothing
+         False
 
 addSpeakerNotesToMetaSlide :: Slide -> [Block] -> Pres (Slide, [Block])
-addSpeakerNotesToMetaSlide (Slide sldId layout@MetadataSlide{} spkNotes backgroundImage) blks =
+addSpeakerNotesToMetaSlide (Slide sldId layout@MetadataSlide{} spkNotes backgroundImage hidden) blks =
   do let (ntsBlks, blks') = span isNotesDiv blks
      spkNotes' <- mconcat <$> mapM blockToSpeakerNotes ntsBlks
-     return (Slide sldId layout (spkNotes <> spkNotes') backgroundImage, blks')
+     return (Slide sldId layout (spkNotes <> spkNotes') backgroundImage hidden, blks')
 addSpeakerNotesToMetaSlide sld blks = return (sld, blks)
 
 makeTOCSlide :: [Block] -> Pres Slide
@@ -1030,7 +1075,7 @@ emptyLayout layout = case layout of
 
 
 emptySlide :: Slide -> Bool
-emptySlide (Slide _ layout notes backgroundImage)
+emptySlide (Slide _ layout notes backgroundImage _)
   = (notes == mempty)
   && emptyLayout layout
   && isNothing backgroundImage
@@ -1141,7 +1186,7 @@ metaToDocProps meta =
                    Just (MetaList xs) -> Just $ map Shared.stringify xs
                    _                  -> Nothing
 
-      authors = case map Shared.stringify $ docAuthors meta of
+      authors = case map Shared.stringifyInlines $ docAuthors meta of
                   [] -> Nothing
                   ss -> Just $ T.intercalate "; " ss
 
@@ -1149,7 +1194,7 @@ metaToDocProps meta =
                   [] -> Nothing
                   ss -> Just $ T.intercalate "_x000d_\n" ss
 
-      customProperties' = case [(k, lookupMetaString k meta) | k <- M.keys (unMeta meta)
+      customProperties' = case [(k, lookupMetaString k meta) | k <- map fst (MF.toList (unMeta meta))
                                , k `notElem` ["title", "author", "keywords", "description"
                                              , "subject","lang","category"]] of
                   [] -> Nothing
@@ -1161,8 +1206,9 @@ metaToDocProps meta =
             , dcKeywords = keywords
             , dcDescription = description
             , cpCategory = Shared.stringify <$> lookupMeta "category" meta
+            , dcLanguage = Shared.stringify <$> lookupMeta "lang" meta
             , dcDate =
-              let t = Shared.stringify (docDate meta)
+              let t = Shared.stringifyInlines (docDate meta)
               in if T.null t
                  then Nothing
                  else Just t

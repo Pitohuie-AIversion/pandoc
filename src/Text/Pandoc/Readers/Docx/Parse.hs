@@ -32,6 +32,9 @@ module Text.Pandoc.Readers.Docx.Parse ( Docx(..)
                                       , ParIndentation(..)
                                       , Justification(..)
                                       , ParagraphStyle(..)
+                                      , defaultParagraphStyle
+                                      , defaultTblLook
+                                      , addCaptioned
                                       , ParStyle
                                       , CharStyle(cStyleData)
                                       , Row(..)
@@ -67,7 +70,7 @@ import Control.Monad
 import Control.Monad.Except
 import Control.Monad.Reader
 import Control.Monad.State.Strict
-import Data.Bits ((.|.))
+import Data.Bits ((.&.))
 import qualified Data.ByteString.Lazy as B
 import Data.Char (chr, ord, readLitChar)
 import Data.List
@@ -78,25 +81,29 @@ import Data.Maybe
 import System.FilePath
 import Text.Pandoc.Readers.Docx.Util
 import Text.Pandoc.Readers.Docx.Fields
+import Text.Pandoc.Logging (LogMessage(..))
 import Text.Pandoc.Shared (filteredFilesFromArchive, safeRead)
-import qualified Text.Pandoc.UTF8 as UTF8
+import Text.Parsec.Pos (initialPos)
 import Text.TeXMath (Exp)
 import Text.TeXMath.Readers.OMML (readOMML)
 import Text.Pandoc.Readers.Docx.Symbols (symbolMap, Font(..), textToFont)
-import Text.Pandoc.XML.Light
+import qualified Data.ByteString as BS
+import Data.Text.Encoding (decodeUtf8)
+import Text.Pandoc.XML.Compact.Element
     ( filterChild,
       findElement,
       strContent,
       showElement,
       findAttr,
-      filterChild,
+      findAttrBy,
       filterChildrenName,
       filterElementName,
+      filterElements,
       filterElementsName,
-      lookupAttrBy,
-      parseXMLElement,
+      parseXMLElementFromBytes,
       elChildren,
-      QName(QName, qName),
+      onlyElems,
+      QName(QName, qName, qPrefix),
       Content(Elem),
       Element(..))
 
@@ -108,12 +115,14 @@ data ReaderEnv = ReaderEnv { envNotes         :: Notes
                            , envFont          :: Maybe Font
                            , envCharStyles    :: CharStyleMap
                            , envParStyles     :: ParStyleMap
+                           , envTableStyles   :: TableStyleMap
                            , envLocation      :: DocumentLocation
                            , envDocXmlPath    :: FilePath
+                           , envTextWidth     :: !Int
                            }
                deriving Show
 
-data ReaderState = ReaderState { stateWarnings :: [T.Text]
+data ReaderState = ReaderState { stateWarnings :: [LogMessage]
                                , stateFldCharState :: [FldCharState]
                                }
                  deriving Show
@@ -144,55 +153,87 @@ concatMapM        :: (Monad m) => (a -> m [b]) -> [a] -> m [b]
 concatMapM f xs   =  liftM concat (mapM f xs)
 
 -- This is similar to `mapMaybe`: it maps a function returning the D
--- monad over a list, and only keeps the non-erroring return values.
-mapD :: (a -> D b) -> [a] -> D [b]
-mapD f xs =
-  let handler x = (f x >>= (\y-> return [y])) `catchError` (\_ -> return [])
+-- monad over a list of elements, and only keeps the non-erroring
+-- return values.  If an element that is dropped contains text, it
+-- is reported as skipped content.
+mapElemsD :: NameSpaces -> (Element -> D b) -> [Element] -> D [b]
+mapElemsD ns f xs =
+  let handler x = (f x >>= (\y-> return [y])) `catchError`
+                    (\_ -> [] <$ reportSkipped ns x)
   in
    concatMapM handler xs
 
-isAltContentRun :: NameSpaces -> Element -> Bool
-isAltContentRun ns element
-  | isElem ns "w" "r" element
-  , Just _altContentElem <- findChildByName ns "mc" "AlternateContent" element
-  = True
-  | otherwise
-  = False
-
--- Elements such as <w:shape> are not always preferred
--- to be unwrapped. Only if they are part of an AlternateContent
--- element, they should be unwrapped.
--- This strategy prevents VML images breaking.
-unwrapAlternateContentElement :: NameSpaces -> Element -> [Element]
-unwrapAlternateContentElement ns element
-  | isElem ns "mc" "AlternateContent" element
-  || isElem ns "mc" "Fallback" element
-  || isElem ns "w" "pict" element
-  || isElem ns "v" "group" element
-  || isElem ns "v" "rect" element
-  || isElem ns "v" "roundrect" element
-  || isElem ns "v" "shape" element
-  || isElem ns "v" "textbox" element
-  || isElem ns "w" "txbxContent" element
-  = concatMap (unwrapAlternateContentElement ns) (elChildren element)
-  | otherwise
-  = unwrapElement ns element
+reportSkipped :: NameSpaces -> Element -> D ()
+reportSkipped ns element = do
+  let txt = T.strip $ T.concat $ map strContent $
+              filterElements (\e -> isElem ns "w" "t" e || isElem ns "m" "t" e)
+                element
+      name = elName element
+      tag = decodeUtf8 $ maybe "" (<> ":") (qPrefix name) <> qName name
+      snippet | T.length txt > 40 = T.take 40 txt <> "..."
+              | otherwise = txt
+  unless (T.null txt) $ do
+    path <- asks envDocXmlPath
+    modify $ \st -> st{ stateWarnings =
+      SkippedContent ("<" <> tag <> "> containing \"" <> snippet <> "\"")
+        (initialPos path) : stateWarnings st }
 
 unwrapElement :: NameSpaces -> Element -> [Element]
 unwrapElement ns element
   | isElem ns "w" "sdt" element
   , Just sdtContent <- findChildByName ns "w" "sdtContent" element
   = concatMap (unwrapElement ns) (elChildren sdtContent)
-  | isElem ns "w" "r" element
-  , Just alternateContentElem <- findChildByName ns "mc" "AlternateContent" element
-  = unwrapAlternateContentElement ns alternateContentElem
   | isElem ns "w" "smartTag" element
   = concatMap (unwrapElement ns) (elChildren element)
   | isElem ns "w" "p" element
-  , Just (modified, altContentRuns) <- extractChildren element (isAltContentRun ns)
-  = (unwrapElement ns modified) ++ concatMap (unwrapElement ns) altContentRuns
+  , _:_ <- findChildrenByName ns "w" "r" element >>= findTextboxes
+  = let result = splitP (elContent element) [] -- handle #9214, #11053
+    in [element{ elName = QName "textbox-image" Nothing Nothing
+              , elContent = map Elem result }]
+  | isElem ns "w" "r" element
+  , Just fallback <- findChildByName ns "mc" "AlternateContent" element >>=
+                     findChildByName ns "mc" "Fallback"
+  = [element{ elContent = concatMap (unwrapContent ns) (elContent fallback) }]
   | otherwise
   = [element{ elContent = concatMap (unwrapContent ns) (elContent element) }]
+  where
+    -- Split a w:p's children around textbox-bearing runs, preserving order.
+    -- Non-textbox content is grouped into a copy of the original w:p;
+    -- textbox content is unwrapped into sibling elements in place.
+    splitP [] acc = [wrapP acc | hasContent acc]
+    splitP (c:cs) acc
+      | Elem el <- c
+      , isElem ns "w" "r" el
+      , tbs@(_:_) <- findTextboxes el
+      = [wrapP acc | hasContent acc]
+        ++ concatMap (unwrapElement ns) (concatMap elChildren tbs)
+        ++ splitP cs []
+      | otherwise
+      = splitP cs (acc ++ [c])
+    wrapP cs = element{ elContent = concatMap (unwrapContent ns) cs }
+    hasContent = any (\case Elem el -> isElem ns "w" "r" el
+                                                  && any (isContentElem . elName)
+                                                         (elChildren el)
+                            _ -> False)
+    isContentElem n = qName n `elem`
+      ["t", "drawing", "pict", "br", "tab", "sym", "fldChar", "instrText"]
+    -- Search textbox content in the run's effective children.
+    -- If AlternateContent is present, use only the fallback branch,
+    -- matching the w:r unwrapping logic and avoiding duplicate textbox
+    -- extraction when both direct and fallback encodings are present.
+    findRunFallback run =
+      findChildByName ns "mc" "AlternateContent" run >>=
+      findChildByName ns "mc" "Fallback"
+    findTextboxes run =
+      findTextboxContent =<<
+      case findRunFallback run of
+        Just fallback -> findChildrenByName ns "w" "pict" fallback
+        Nothing -> findChildrenByName ns "w" "pict" run
+    findTextboxContent pict =
+      (findChildrenByName ns "v" "shape" pict <>
+       findChildrenByName ns "v" "rect" pict) >>=
+      findChildrenByName ns "v" "textbox" >>=
+      findChildrenByName ns "w" "txbxContent"
 
 unwrapContent :: NameSpaces -> Content -> [Content]
 unwrapContent ns (Elem element) = map Elem $ unwrapElement ns element
@@ -217,6 +258,8 @@ type CharStyleMap = M.Map CharStyleId CharStyle
 
 type ParStyleMap = M.Map ParaStyleId ParStyle
 
+type TableStyleMap = M.Map TableStyleId TableStyle
+
 data Numbering = Numbering NameSpaces [Numb] [AbstractNumb]
                  deriving Show
 
@@ -230,8 +273,8 @@ data LevelOverride = LevelOverride T.Text (Maybe Integer) (Maybe Level)
 data AbstractNumb = AbstractNumb T.Text [Level]
                     deriving Show
 
---                 ilvl   format string  start
-data Level = Level T.Text T.Text T.Text (Maybe Integer)
+--                 ilvl   format string  start          left indent
+data Level = Level T.Text T.Text T.Text (Maybe Integer) (Maybe Integer)
   deriving Show
 
 data DocumentLocation = InDocument | InFootnote | InEndnote
@@ -260,14 +303,15 @@ data TrackedChange = TrackedChange ChangeType ChangeInfo
 data Justification = JustifyBoth | JustifyLeft | JustifyRight | JustifyCenter
   deriving (Show, Eq)
 
-data ParagraphStyle = ParagraphStyle { pStyle        :: [ParStyle]
-                                     , indentation   :: Maybe ParIndentation
-                                     , justification :: Maybe Justification
-                                     , numbered      :: Bool
-                                     , dropCap       :: Bool
-                                     , pChange       :: Maybe TrackedChange
-                                     , pBidi         :: Maybe Bool
-                                     , pKeepNext     :: Bool
+data ParagraphStyle = ParagraphStyle { pStyle        :: ![ParStyle]
+                                     , indentation   :: !(Maybe ParIndentation)
+                                     , justification :: !(Maybe Justification)
+                                     , numbered      :: !Bool
+                                     , dropCap       :: !Bool
+                                     , pChange       :: !(Maybe TrackedChange)
+                                     , pBidi         :: !(Maybe Bool)
+                                     , pKeepNext     :: !Bool
+                                     , pBottomBorder :: !Bool
                                      }
                       deriving Show
 
@@ -280,19 +324,20 @@ defaultParagraphStyle = ParagraphStyle { pStyle = []
                                        , pChange = Nothing
                                        , pBidi = Just False
                                        , pKeepNext = False
+                                       , pBottomBorder = False
                                        }
 
 
 data BodyPart = Paragraph ParagraphStyle [ParPart]
               | Heading Int ParaStyleName ParagraphStyle T.Text T.Text (Maybe Level)
                  [ParPart]
-              | ListItem ParagraphStyle T.Text T.Text (Maybe Level) [ParPart]
+              | ListItem ParagraphStyle T.Text T.Text Bool (Maybe Level) [ParPart]
               | Tbl (Maybe T.Text) T.Text TblGrid TblLook [Row]
               | Captioned ParagraphStyle [ParPart] BodyPart
               | HRule
               deriving Show
 
-type TblGrid = [Integer]
+type TblGrid = [Double]
 
 newtype TblLook = TblLook {firstRowFormatting::Bool}
               deriving Show
@@ -309,6 +354,9 @@ data Align = AlignDefault | AlignLeft | AlignRight | AlignCenter
 
 data Cell = Cell Align GridSpan VMerge [BodyPart]
             deriving Show
+
+emptyCell :: Cell
+emptyCell = Cell AlignDefault 1 Restart []
 
 type GridSpan = Integer
 
@@ -361,6 +409,7 @@ leftBiasedMergeRunStyle a b = RunStyle
     , isItalicCTL = isItalicCTL a <|> isItalicCTL b
     , isSmallCaps = isSmallCaps a <|> isSmallCaps b
     , isStrike = isStrike a <|> isStrike b
+    , isDoubleStrike = isDoubleStrike a <|> isDoubleStrike b
     , isRTL = isRTL a <|> isRTL b
     , isForceCTL = isForceCTL a <|> isForceCTL b
     , rHighlight = rHighlight a <|> rHighlight b
@@ -377,14 +426,15 @@ data ParPart = PlainRun Run
              | CommentStart CommentId Author (Maybe CommentDate) [BodyPart]
              | CommentEnd CommentId
              | BookMark BookMarkId Anchor
-             | InternalHyperLink Anchor [ParPart]
-             | ExternalHyperLink URL [ParPart]
+             | InternalHyperLink Anchor T.Text [ParPart]          -- tooltip
+             | ExternalHyperLink URL T.Text [ParPart]             -- tooltip
              | Drawing FilePath T.Text T.Text B.ByteString Extent -- title, alt
              | Chart                                              -- placeholder for now
              | Diagram                                            -- placeholder for now
              | PlainOMath [Exp]
              | OMathPara [Exp]
              | Field FieldInfo [ParPart]
+             | DirectedRuns T.Text [ParPart]                      -- direction
              deriving Show
 
 data Run = Run RunStyle [RunElem]
@@ -412,17 +462,20 @@ type CommentDate = T.Text
 archiveToDocx :: Archive -> Either DocxError Docx
 archiveToDocx archive = fst <$> archiveToDocxWithWarnings archive
 
-archiveToDocxWithWarnings :: Archive -> Either DocxError (Docx, [T.Text])
+archiveToDocxWithWarnings :: Archive -> Either DocxError (Docx, [LogMessage])
 archiveToDocxWithWarnings archive = do
   docXmlPath <- case getDocumentXmlPath archive of
     Just fp -> Right fp
     Nothing -> Left DocxError
+  docElem <- maybe (Left DocxError) Right $
+               findEntryByPath docXmlPath archive >>= parseXMLFromEntry
   let notes     = archiveToNotes archive
       comments  = archiveToComments archive
       numbering = archiveToNumbering archive
       rels      = archiveToRelationships archive docXmlPath
       media     = filteredFilesFromArchive archive filePathIsMedia
-      (styles, parstyles) = archiveToStyles archive
+      (styles, parstyles, tabstyles) = archiveToStyles archive
+      textWidth = elemToTextWidth docElem
       rEnv = ReaderEnv { envNotes = notes
                        , envComments = comments
                        , envNumbering = numbering
@@ -431,20 +484,22 @@ archiveToDocxWithWarnings archive = do
                        , envFont = Nothing
                        , envCharStyles = styles
                        , envParStyles = parstyles
+                       , envTableStyles = tabstyles
                        , envLocation = InDocument
                        , envDocXmlPath = docXmlPath
+                       , envTextWidth = fromMaybe 9360 textWidth
                        }
       rState = ReaderState { stateWarnings = []
                            , stateFldCharState = []
                            }
-      (eitherDoc, st) = runD (archiveToDocument archive) rEnv rState
+      (eitherDoc, st) = runD (elemToDocument docElem) rEnv rState
   case eitherDoc of
-    Right doc -> Right (Docx doc, stateWarnings st)
+    Right doc -> Right (Docx doc, reverse $ stateWarnings st)
     Left e    -> Left e
 
 parseXMLFromEntry :: Entry -> Maybe Element
 parseXMLFromEntry entry =
-  case parseXMLElement (UTF8.toTextLazy (fromEntry entry)) of
+  case parseXMLElementFromBytes (fromEntry entry) of
     Left _   -> Nothing
     Right el -> Just el
 
@@ -465,11 +520,8 @@ getDocumentXmlPath zf = do
     '/' : fp' -> fp'
     fp'       -> fp'
 
-archiveToDocument :: Archive -> D Document
-archiveToDocument zf = do
-  docPath <- asks envDocXmlPath
-  entry <- maybeToD $ findEntryByPath docPath zf
-  docElem <- maybeToD $ parseXMLFromEntry entry
+elemToDocument :: Element -> D Document
+elemToDocument docElem = do
   let namespaces = elemToNameSpaces docElem
   bodyElem <- maybeToD $ findChildByName namespaces "w" "body" docElem
   let bodyElem' = walkDocument namespaces bodyElem
@@ -477,12 +529,20 @@ archiveToDocument zf = do
   return $ Document namespaces body
 
 elemToBody :: NameSpaces -> Element -> D Body
-elemToBody ns element | isElem ns "w" "body" element =
-  Body . addCaptioned <$> mapD (elemToBodyPart ns) (elChildren element)
-elemToBody _ _ = throwError WrongElem
+elemToBody ns element
+  | isElem ns "w" "body" element =
+      Body . addCaptioned <$> concatMapM (elemToBodyParts ns) (elChildren element)
+  | otherwise = throwError WrongElem
+  where
+    elemToBodyParts ns' el
+      | qName (elName el) == "textbox-image"
+      = addSplitGroupCaptioned . splitMixedParagraphs
+          <$> mapElemsD ns' (elemToBodyPart ns') (elChildren el)
+      | otherwise
+      = ((:[]) <$> elemToBodyPart ns' el) `catchError` (\_ -> return [])
 
-archiveToStyles :: Archive -> (CharStyleMap, ParStyleMap)
-archiveToStyles = archiveToStyles' getStyleId getStyleId
+archiveToStyles :: Archive -> (CharStyleMap, ParStyleMap, TableStyleMap)
+archiveToStyles = archiveToStyles' getStyleId getStyleId getStyleId
 
 class HasParentStyle a where
   getParentStyle :: a -> Maybe a
@@ -542,22 +602,18 @@ filePathToRelType path docXmlPath =
   then Just InDocument
   else Nothing
 
-relElemToRelationship :: FilePath -> DocumentLocation -> Element
+relElemToRelationship :: DocumentLocation -> Element
                       -> Maybe Relationship
-relElemToRelationship fp relType element | qName (elName element) == "Relationship" =
+relElemToRelationship relType element | qName (elName element) == "Relationship" =
   do
     relId <- findAttr (QName "Id" Nothing Nothing) element
     target <- findAttr (QName "Target" Nothing Nothing) element
-    -- target may be relative (media/image1.jpeg) or absolute
-    -- (/word/media/image1.jpeg); we need to relativize it (see #7374)
-    let frontOfFp = T.pack $ takeWhile (/= '_') fp
-    let target' = fromMaybe target $
-           T.stripPrefix frontOfFp $ T.dropWhile (== '/') target
-    return $ Relationship relType relId target'
-relElemToRelationship _ _ _ = Nothing
+    -- target may be relative (media/image1.jpeg) or absolute (/word/media/image1.jpg)
+    return $ Relationship relType relId target
+relElemToRelationship _ _ = Nothing
 
 extractTarget :: Element -> Maybe Target
-extractTarget element = do (Relationship _ _ target) <- relElemToRelationship "word/" InDocument element
+extractTarget element = do (Relationship _ _ target) <- relElemToRelationship InDocument element
                            return target
 
 filePathToRelationships :: Archive -> FilePath -> FilePath ->  [Relationship]
@@ -565,7 +621,7 @@ filePathToRelationships ar docXmlPath fp
   | Just relType <- filePathToRelType fp docXmlPath
   , Just entry <- findEntryByPath fp ar
   , Just relElems <- parseXMLFromEntry entry =
-  mapMaybe (relElemToRelationship fp relType) $ elChildren relElems
+  mapMaybe (relElemToRelationship relType) $ elChildren relElems
 filePathToRelationships _ _ _ = []
 
 archiveToRelationships :: Archive -> FilePath -> [Relationship]
@@ -588,9 +644,31 @@ lookupLevel numId ilvl (Numbering _ numbs absNumbs) = do
   case lvlOverride of
     Just (LevelOverride _ _ (Just lvl')) -> Just lvl'
     Just (LevelOverride _ (Just strt) _) ->
-      lookup ilvl $ map (\(Level i fmt s _) -> (i, Level i fmt s (Just strt))) lvls
+      lookup ilvl $ map (\(Level i fmt s _ ind) -> (i, Level i fmt s (Just strt) ind)) lvls
     _ ->
-      lookup ilvl $ map (\l@(Level i _ _ _) -> (i, l)) lvls
+      lookup ilvl $ map (\l@(Level i _ _ _ _) -> (i, l)) lvls
+
+-- | Given a @numId@ and level, return the abstract numbering id (the stable
+-- identifier shared by all numbering instances based on the same abstract
+-- numbering definition) together with a flag indicating whether this
+-- particular instance restarts numbering at this level (via a
+-- @w:startOverride@).  Word represents "restart numbering" by pointing the
+-- first item of the restarted list at a new numId that shares the abstract
+-- numbering of the original list but carries a startOverride; the remaining
+-- items keep using the original numId.  Keying list continuation off the
+-- abstract numbering id (rather than the numId) lets those items be treated
+-- as one continuous, restarted list.  See #8367.
+lookupNumberingInfo :: T.Text -> T.Text -> Numbering -> (T.Text, Bool)
+lookupNumberingInfo numId ilvl (Numbering _ numbs _) =
+  case lookup numId $
+       map (\(Numb nid absnumid ovr) -> (nid, (absnumid, ovr))) numbs of
+    Nothing -> (numId, False)
+    Just (absNumId, ovrrides) ->
+      let isRestart = case lookup ilvl $
+                           map (\lo@(LevelOverride i _ _) -> (i, lo)) ovrrides of
+                        Just (LevelOverride _ (Just _) _) -> True
+                        _ -> False
+      in (absNumId, isRestart)
 
 loElemToLevelOverride :: NameSpaces -> Element -> Maybe LevelOverride
 loElemToLevelOverride ns element
@@ -636,7 +714,8 @@ levelElemToLevel ns element
       let start = findChildByName ns "w" "start" element
                   >>= findAttrByName ns "w" "val"
                   >>= stringToInteger
-      return (Level ilvl fmt txt start)
+      let ind = getIndentation ns element >>= leftParIndent
+      return (Level ilvl fmt txt start ind)
 levelElemToLevel _ _ = Nothing
 
 archiveToNumbering' :: Archive -> Maybe Numbering
@@ -649,14 +728,43 @@ archiveToNumbering' zf =
           numElems = findChildrenByName namespaces "w" "num" numberingElem
           absNumElems = findChildrenByName namespaces "w" "abstractNum" numberingElem
           nums = mapMaybe (numElemToNum namespaces) numElems
-          absNums = mapMaybe (absNumElemToAbsNum namespaces) absNumElems
+          parsed = mapMaybe (\el -> (,) el <$> absNumElemToAbsNum namespaces el)
+                     absNumElems
+          linkVal name el = findChildByName namespaces "w" name el
+                            >>= findAttrByName namespaces "w" "val"
+          -- An abstractNum with w:numStyleLink has no levels of its own: they
+          -- are in the abstractNum whose w:styleLink names the same numbering
+          -- style (#9222).
+          levelsByStyle = M.fromList
+            [ (s, lvls) | (el, AbstractNumb _ lvls) <- parsed
+                        , Just s <- [linkVal "styleLink" el] ]
+          resolve (el, absNum@(AbstractNumb absNumId lvls))
+            | null lvls
+            , Just lvls' <- linkVal "numStyleLink" el
+                            >>= (`M.lookup` levelsByStyle)
+            = AbstractNumb absNumId lvls'
+            | otherwise = absNum
+          absNums = map resolve parsed
       return $ Numbering namespaces nums absNums
 
 archiveToNumbering :: Archive -> Numbering
 archiveToNumbering archive =
   fromMaybe (Numbering mempty [] []) (archiveToNumbering' archive)
 
-elemToNotes :: NameSpaces -> Text -> Element -> Maybe (M.Map T.Text Element)
+elemToTextWidth :: Element -> Maybe Int
+elemToTextWidth docElem = do
+  let ns = elemToNameSpaces docElem
+  sectElem <- findChildByName ns "w" "body" docElem >>= findChildByName ns "w" "sectPr"
+  pgWidth <- findChildByName ns "w" "pgSz" sectElem
+               >>= findAttrByName ns "w" "w" >>= safeRead
+  pgMar <- findChildByName ns "w" "pgMar" sectElem
+  leftMargin <- findAttrByName ns "w" "left" pgMar >>= safeRead
+  rightMargin <- findAttrByName ns "w" "right" pgMar >>= safeRead
+  gutter <- findAttrByName ns "w" "gutter" pgMar >>= safeRead
+  return $ pgWidth - (leftMargin + rightMargin + gutter)
+
+elemToNotes :: NameSpaces -> BS.ByteString -> Element
+            -> Maybe (M.Map T.Text Element)
 elemToNotes ns notetype element
   | isElem ns "w" (notetype <> "s") element =
       let pairs = mapMaybe
@@ -684,11 +792,24 @@ elemToComments _ _ = M.empty
 ---------------------------------------------
 
 elemToTblGrid :: NameSpaces -> Element -> D TblGrid
-elemToTblGrid ns element | isElem ns "w" "tblGrid" element =
+elemToTblGrid ns element | isElem ns "w" "tblGrid" element = do
   let cols = findChildrenByName ns "w" "gridCol" element
-  in
-   mapD (\e -> maybeToD (findAttrByName ns "w" "w" e >>= stringToInteger))
-   cols
+  textWidth <- asks envTextWidth
+  -- space between cols is 10 twips, so we subtract this:
+  let totalWidth = textWidth - (10 * (length cols - 1))
+  let toFraction :: Int -> Double
+      toFraction x = fromIntegral x / fromIntegral totalWidth
+  let normalizeFractions xs =
+        case sum xs of
+          tot | tot > 1.0 -> map (/ tot) xs
+          _ -> xs
+  -- w:w is optional. If a column has no width, we keep it but leave
+  -- every column's width unspecified (0), since writers don't handle
+  -- a mix of specified and unspecified widths well.
+  return $
+    case mapM (findAttrByName ns "w" "w" >=> safeRead) cols of
+      Just widths -> normalizeFractions (map toFraction widths)
+      Nothing -> replicate (length cols) 0
 elemToTblGrid _ _ = throwError WrongElem
 
 elemToTblLook :: NameSpaces -> Element -> D TblLook
@@ -709,12 +830,21 @@ elemToTblLook _ _ = throwError WrongElem
 elemToRow :: NameSpaces -> Element -> D Row
 elemToRow ns element | isElem ns "w" "tr" element =
   do
+    let properties = findChildByName ns "w" "trPr" element
+    let gridBefore = properties
+                     >>= findChildByName ns "w" "gridBefore"
+                     >>= findAttrByName ns "w" "val"
+                     >>= stringToInteger
     let cellElems = findChildrenByName ns "w" "tc" element
-    cells <- mapD (elemToCell ns) cellElems
-    let hasTblHeader = maybe NoTblHeader (const HasTblHeader)
-          (findChildByName ns "w" "trPr" element
-           >>= findChildByName ns "w" "tblHeader")
-    return $ Row hasTblHeader cells
+    let beforeCells = genericReplicate (fromMaybe 0 gridBefore) emptyCell
+    cells <- mapElemsD ns (elemToCell ns) cellElems
+    let hasTblHeader =
+          case (properties >>= findChildByName ns "w" "tblHeader") of
+            Nothing -> NoTblHeader
+            Just he -> case findAttrByName ns "w" "val" he of
+              Just "0" -> NoTblHeader
+              _ -> HasTblHeader
+    return $ Row hasTblHeader (beforeCells ++ cells)
 elemToRow _ _ = throwError WrongElem
 
 elemToCell :: NameSpaces -> Element -> D Cell
@@ -734,7 +864,7 @@ elemToCell ns element | isElem ns "w" "tc" element =
                          "continue" -> Just Continue
                          "restart" -> Just Restart
                          _ -> Nothing
-    cellContents <- mapD (elemToBodyPart ns) (elChildren element)
+    cellContents <- mapElemsD ns (elemToBodyPart ns) (elChildren element)
     let align = case cellContents of -- take alignment from first paragraph
                   Paragraph pstyle _ : _ ->
                     case justification pstyle of
@@ -751,7 +881,7 @@ testBitMask :: Text -> Int -> Bool
 testBitMask bitMaskS n =
   case (reads ("0x" ++ T.unpack bitMaskS) :: [(Int, String)]) of
     []            -> False
-    ((n', _) : _) -> (n' .|. n) /= 0
+    ((n', _) : _) -> (n' .&. n) /= 0
 
 pHeading :: ParagraphStyle -> Maybe (ParaStyleName, Int)
 pHeading = getParStyleField headingLev . pStyle
@@ -761,8 +891,10 @@ pNumInfo = getParStyleField numInfo . pStyle
 
 mkListItem :: ParagraphStyle -> Text -> Text -> [ParPart] -> D BodyPart
 mkListItem parstyle numId lvl parparts = do
-  lvlInfo <- lookupLevel numId lvl <$> asks envNumbering
-  return $ ListItem parstyle numId lvl lvlInfo parparts
+  numbering <- asks envNumbering
+  let lvlInfo = lookupLevel numId lvl numbering
+      (absNumId, isRestart) = lookupNumberingInfo numId lvl numbering
+  return $ ListItem parstyle absNumId lvl isRestart lvlInfo parparts
 
 pStyleIndentation :: ParagraphStyle -> Maybe ParIndentation
 pStyleIndentation style = (getParStyleField indent . pStyle) style
@@ -780,6 +912,28 @@ addCaptioned (x : Paragraph parstyle parparts : xs)
     = Captioned parstyle parparts x : addCaptioned xs
 addCaptioned (x:xs) = x : addCaptioned xs
 
+-- Split paragraphs that contain both a Drawing and text into two body parts,
+-- so that the captioning logic can combine them.
+splitMixedParagraphs :: [BodyPart] -> [BodyPart]
+splitMixedParagraphs [] = []
+splitMixedParagraphs (Paragraph ps parts : rest)
+  | (drawings@(_:_), texts@(_:_)) <- partition isDrawingPart parts
+  = Paragraph ps drawings : Paragraph ps texts : splitMixedParagraphs rest
+  where isDrawingPart Drawing{} = True
+        isDrawingPart _         = False
+splitMixedParagraphs (x:xs) = x : splitMixedParagraphs xs
+
+-- For textbox-image groups: combine image + any adjacent text into Captioned
+addSplitGroupCaptioned :: [BodyPart] -> [BodyPart]
+addSplitGroupCaptioned [] = []
+addSplitGroupCaptioned (Paragraph parstyle parparts : x : xs)
+  | isCaptionable x
+  = Captioned parstyle parparts x : addSplitGroupCaptioned xs
+addSplitGroupCaptioned (x : Paragraph parstyle parparts : xs)
+  | isCaptionable x
+  = Captioned parstyle parparts x : addSplitGroupCaptioned xs
+addSplitGroupCaptioned (x:xs) = x : addSplitGroupCaptioned xs
+
 isCaptionable :: BodyPart -> Bool
 isCaptionable (Paragraph _ [Drawing{}]) = True
 isCaptionable (Tbl{}) = True
@@ -796,31 +950,35 @@ elemToBodyPart ns element
 elemToBodyPart ns element
   | isElem ns "w" "p" element
   , Just (numId, lvl) <- getNumInfo ns element = do
-    lvlInfo <- lookupLevel numId lvl <$> asks envNumbering
+    numbering <- asks envNumbering
+    let lvlInfo = lookupLevel numId lvl numbering
     parstyle <- elemToParagraphStyle ns element
                 <$> asks envParStyles
                 <*> asks envNumbering
-    parparts <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    parparts <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
     case pHeading parstyle of
       Nothing -> mkListItem parstyle numId lvl parparts
       Just (parstylename, lev)
-        -> return $ Heading lev parstylename parstyle numId lvl lvlInfo parparts
+        -> let (absNumId, _) = lookupNumberingInfo numId lvl numbering
+           in return $ Heading lev parstylename parstyle absNumId lvl lvlInfo parparts
 elemToBodyPart ns element
   | isElem ns "w" "p" element
-  , [Elem ppr] <- elContent element
+  , [ppr] <- elChildren element
   , isElem ns "w" "pPr" ppr
-  , [Elem pbdr] <- elContent ppr
+  , [pbdr] <- elChildren ppr
   , isElem ns "w" "pBdr" pbdr
+  , [bot] <- elChildren pbdr
+  , isElem ns "w" "bottom" bot
     = return HRule
       -- for this style of horizontal rule, see
       -- https://support.microsoft.com/en-us/office/insert-a-horizontal-line-9bf172f6-5908-4791-9bb9-2c952197b1a9
 elemToBodyPart ns element -- pandoc-style horizontal rule
   | isElem ns "w" "p" element
-  , [Elem r] <- elContent element
+  , [r] <- elChildren element
   , isElem ns "w" "r" r
-  , [Elem pict] <- elContent r
+  , [pict] <- elChildren r
   , isElem ns "w" "pict" pict
-  , [Elem rect] <- elContent pict
+  , [rect] <- elChildren pict
   , isElem ns "v" "rect" rect
     = return HRule
 elemToBodyPart ns element
@@ -834,7 +992,7 @@ elemToBodyPart ns element
                 then stripCaptionLabel
                 else id) (elChildren element)
 
-      parparts' <- mconcat <$> mapD (elemToParPart ns) children
+      parparts' <- mconcat <$> mapElemsD ns (elemToParPart ns) children
       fldCharState <- gets stateFldCharState
       modify $ \st -> st {stateFldCharState = emptyFldCharContents fldCharState}
       -- Word uses list enumeration for numbered headings, so we only
@@ -845,8 +1003,10 @@ elemToBodyPart ns element
                     mkListItem parstyle numId lvl parparts
         Just (parstylename, lev) -> do
           let (numId, lvl) = fromMaybe ("","") $ pNumInfo parstyle
-          lvlInfo <- lookupLevel numId lvl <$> asks envNumbering
-          return $ Heading lev parstylename parstyle numId lvl lvlInfo parparts
+          numbering <- asks envNumbering
+          let lvlInfo = lookupLevel numId lvl numbering
+              (absNumId, _) = lookupNumberingInfo numId lvl numbering
+          return $ Heading lev parstylename parstyle absNumId lvl lvlInfo parparts
         Nothing -> return $ Paragraph parstyle parparts
 elemToBodyPart ns element
   | isElem ns "w" "tbl" element = do
@@ -869,9 +1029,15 @@ elemToBodyPart ns element
                        Just l  -> elemToTblLook ns l
                        Nothing -> return defaultTblLook
 
-    grid <- grid'
+    grid'' <- grid'
     tblLook <- tblLook'
-    rows <- mapD (elemToRow ns) (elChildren element)
+    rows <- mapElemsD ns (elemToRow ns) (elChildren element)
+    let grid = if null grid''
+                  then let numcols = case rowsToRowspans rows of
+                                       (cs@(_:_):_) -> sum (map fst cs)
+                                       _ -> 0
+                       in replicate numcols 0.0
+                  else grid''
     return $ Tbl mbstyle (caption <> description) grid tblLook rows
 elemToBodyPart _ _ = throwError WrongElem
 
@@ -901,11 +1067,23 @@ expandDrawingId s = do
   case target of
     Just filepath -> do
       media <- asks envMedia
-      let filepath' = case filepath of
-                        ('/':rest) -> rest
-                        _ -> "word/" ++ filepath
+      -- the mediaName is the name we store it under in the mediabag.
+      -- This is derived from the path, which might be absolute, e.g. /media/foo.jpg,
+      -- or relative, media/foo.jpg (interpreted as /word/media/foo.jpg).
+      -- The mediaName will strip off any leading `/` or `word/`.
+      -- We assume here that the media will not be stored *both* in
+      -- /media and in /word/media, which would lead to a name conflict
+      -- given the scheme here for generating a mediaName.
+      let (filepath', mediaName) =
+            case filepath of
+               ('/':rest)  -- absolute path e.g. /media/foo.jpg
+                  -> (rest, case stripPrefix "word/" rest of
+                              Just rest' -> rest'
+                              Nothing -> rest)
+               _  -- rel path to word, e.g. media/foo.jpg
+                 -> ("word/" ++ filepath, filepath)
       case lookup filepath' media of
-        Just bs -> return (filepath, bs)
+        Just bs -> return (mediaName, bs)
         Nothing -> throwError DocxError
     Nothing -> throwError DocxError
 
@@ -975,18 +1153,28 @@ elemToParPart ns element
           info <- eitherToD $ parseFieldInfo t
           modify $ \st -> st {stateFldCharState = FldCharContent info [] : ancestors}
           return []
+        -- A field with no instruction (e.g. a dead cross-reference, or
+        -- one whose w:instrText sits inside a tracked change):
+        FldCharOpen : ancestors | fldCharType == "separate" -> do
+          modify $ \st -> st {stateFldCharState = FldCharContent UnknownField [] : ancestors}
+          return []
         -- Some fields have no content, e.g. index XE:
         FldCharFieldInfo t : ancestors | fldCharType == "end" -> do
           modify $ \st -> st {stateFldCharState = ancestors}
           info <- eitherToD $ parseFieldInfo t
           return [Field info []]
-        [FldCharContent info children] | fldCharType == "end" -> do
-          modify $ \st -> st {stateFldCharState = []}
-          return [Field info $ reverse children]
+        FldCharOpen : ancestors | fldCharType == "end" -> do
+          modify $ \st -> st {stateFldCharState = ancestors}
+          return [Field UnknownField []]
         FldCharContent info children : FldCharContent parentInfo siblings : ancestors | fldCharType == "end" ->
           let parent = FldCharContent parentInfo $ (Field info (reverse children)) : siblings in do
             modify $ \st -> st {stateFldCharState = parent : ancestors}
             return []
+        -- Always pop the field, even if the enclosing field is not
+        -- (yet) in its content, so that the state cannot get stuck:
+        FldCharContent info children : ancestors | fldCharType == "end" -> do
+          modify $ \st -> st {stateFldCharState = ancestors}
+          return [Field info $ reverse children]
         _ -> throwError WrongElem
 elemToParPart ns element
   | isElem ns "w" "r" element
@@ -1070,13 +1258,25 @@ elemToParPart' ns element
                 (matchQName "drawingml" "chart" (Just "c") "chart") drawingElem
   = return [Chart]
 elemToParPart' ns element
-  | isElem ns "w" "r" element = do
+  | isElem ns "w" "r" element || isElem ns "w" "customXml" element = do
     runs <- elemToRun ns element
     return $ map PlainRun runs
 elemToParPart' ns element
+  | isElem ns "w" "dir" element || isElem ns "w" "bdo" element = do
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
+    return $ case findAttrByName ns "w" "val" element of
+      Just dir | dir == "rtl" || dir == "ltr" -> [DirectedRuns dir children]
+      _ -> children
+elemToParPart' ns element
   | Just change <- getTrackedChange ns element = do
-      runs <- mconcat <$> mapD (elemToParPart' ns) (elChildren element)
+      runs <- mconcat <$> mapElemsD ns (elemToParPart' ns) (elChildren element)
       return [ChangedRuns change runs]
+elemToParPart' ns element
+  | isElem ns "w" "fldSimple" element
+  , Just instr <- findAttrByName ns "w" "instr" element = do
+    info <- eitherToD $ parseFieldInfo instr
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
+    return [Field info children]
 elemToParPart' ns element
   | isElem ns "w" "bookmarkStart" element
   , Just bmId <- findAttrByName ns "w" "id" element
@@ -1086,26 +1286,28 @@ elemToParPart' ns element
   | isElem ns "w" "hyperlink" element
   , Just relId <- findAttrByName ns "r" "id" element = do
     location <- asks envLocation
-    children <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
     rels <- asks envRelationships
+    let tooltip = fromMaybe "" $ findAttrByName ns "w" "tooltip" element
     case lookupRelationship location relId rels of
       Just target ->
          case findAttrByName ns "w" "anchor" element of
              Just anchor -> return
-               [ExternalHyperLink (target <> "#" <> anchor) children]
-             Nothing -> return [ExternalHyperLink target children]
-      Nothing     -> return [ExternalHyperLink "" children]
+               [ExternalHyperLink (target <> "#" <> anchor) tooltip children]
+             Nothing -> return [ExternalHyperLink target tooltip children]
+      Nothing     -> return [ExternalHyperLink "" tooltip children]
 elemToParPart' ns element
   | isElem ns "w" "hyperlink" element
   , Just anchor <- findAttrByName ns "w" "anchor" element = do
-    children <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
-    return [InternalHyperLink anchor children]
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
+    let tooltip = fromMaybe "" $ findAttrByName ns "w" "tooltip" element
+    return [InternalHyperLink anchor tooltip children]
 elemToParPart' ns element
   | isElem ns "w" "commentRangeStart" element
   , Just cmtId <- findAttrByName ns "w" "id" element = do
-      (Comments _ commentMap) <- asks envComments
+      (Comments cmtNs commentMap) <- asks envComments
       case M.lookup cmtId commentMap of
-        Just cmtElem -> elemToCommentStart ns cmtElem
+        Just cmtElem -> elemToCommentStart cmtNs cmtElem
         Nothing      -> throwError WrongElem
 elemToParPart' ns element
   | isElem ns "w" "commentRangeEnd" element
@@ -1125,7 +1327,7 @@ elemToCommentStart ns element
   , Just cmtId <- findAttrByName ns "w" "id" element
   , Just cmtAuthor <- findAttrByName ns "w" "author" element
   , cmtDate <- findAttrByName ns "w" "date" element = do
-      bps <- mapD (elemToBodyPart ns) (elChildren element)
+      bps <- mapElemsD ns (elemToBodyPart ns) (elChildren element)
       return [CommentStart cmtId cmtAuthor cmtDate bps]
 elemToCommentStart _ _ = throwError WrongElem
 
@@ -1141,7 +1343,7 @@ elemToExtent el =
     (Just w, Just h) -> Just (w, h)
     _                -> Nothing
  where
-  getDim at = filterElementName (\n -> qName n `elem` ["extent", "ext"]) el
+  getDim at = filterElementName (\n -> qName n == "extent") el
               >>= findAttr (QName at Nothing Nothing) >>= safeRead
 
 
@@ -1174,31 +1376,22 @@ childElemToRun ns element
 childElemToRun ns element
   | isElem ns "w" "footnoteReference" element
   , Just fnId <- findAttrByName ns "w" "id" element = do
-    notes <- asks envNotes
+    notes@(Notes notesNs _ _) <- asks envNotes
     case lookupFootnote fnId notes of
-      Just e -> do bps <- local (\r -> r {envLocation=InFootnote}) $ mapD (elemToBodyPart ns) (elChildren e)
+      Just e -> do bps <- local (\r -> r {envLocation=InFootnote}) $ mapElemsD notesNs (elemToBodyPart notesNs) (elChildren e)
                    return [Footnote bps]
       Nothing  -> return [Footnote []]
 childElemToRun ns element
   | isElem ns "w" "endnoteReference" element
   , Just enId <- findAttrByName ns "w" "id" element = do
-    notes <- asks envNotes
+    notes@(Notes notesNs _ _) <- asks envNotes
     case lookupEndnote enId notes of
-      Just e -> do bps <- local (\r -> r {envLocation=InEndnote}) $ mapD (elemToBodyPart ns) (elChildren e)
+      Just e -> do bps <- local (\r -> r {envLocation=InEndnote}) $ mapElemsD notesNs (elemToBodyPart notesNs) (elChildren e)
                    return [Endnote bps]
       Nothing  -> return [Endnote []]
 childElemToRun _ _ = throwError WrongElem
 
 elemToRun :: NameSpaces -> Element -> D [Run]
-elemToRun ns element
-  | isElem ns "w" "r" element
-  , Just altCont <- findChildByName ns "mc" "AlternateContent" element =
-    do let choices = findChildrenByName ns "mc" "Choice" altCont
-           choiceChildren = concatMap (take 1 . elChildren) choices
-       outputs <- mapD (childElemToRun ns) choiceChildren
-       case outputs of
-         r : _ -> return r
-         []    -> throwError WrongElem
 elemToRun ns element
   | isElem ns "w" "r" element
   , Just drawingElem <- findChildByName ns "w" "drawing" element =
@@ -1216,6 +1409,11 @@ elemToRun ns element
     runElems <- elemToRunElems ns element
     runStyle <- elemToRunStyleD ns element
     return [Run runStyle runElems]
+elemToRun ns element
+  | isElem ns "w" "customXml" element
+    || isElem ns "w" "dir" element
+    || isElem ns "w" "bdo" element =
+    mconcat <$> mapM (elemToRun ns) (elChildren element)
 elemToRun _ _ = throwError WrongElem
 
 getParentStyleValue :: (ParStyle -> Maybe a) -> ParStyle -> Maybe a
@@ -1289,6 +1487,10 @@ elemToParagraphStyle ns element sty numbering
                       getTrackedChange ns
       , pBidi = checkOnOff ns pPr (elemName ns "w" "bidi")
       , pKeepNext = isJust $ findChildByName ns "w" "keepNext" pPr
+      , pBottomBorder = case (onlyElems . elContent) <$>
+                              findChildByName ns "w" "pBdr" pPr of
+                              Just [x] -> isElem ns "w" "bottom" x
+                              _ -> False
       }
   | otherwise = defaultParagraphStyle
 
@@ -1319,6 +1521,23 @@ elemToRunElem ns element
   | isElem ns "w" "softHyphen" element = return SoftHyphen
   | isElem ns "w" "noBreakHyphen" element = return NoBreakHyphen
   | isElem ns "w" "sym" element = return (getSymChar ns element)
+  | isElem ns "w" "ruby" element = do
+    -- render ruby as "base(annotation)", as the HTML reader does
+    let getText name =
+          case findChildByName ns "w" name element of
+            Nothing -> return ""
+            Just e -> mconcat . map runElemText . concat <$>
+                        mapElemsD ns (elemToRunElems ns)
+                          (findChildrenByName ns "w" "r" e)
+        runElemText (TextRun t) = t
+        runElemText Tab = "\t"
+        runElemText _ = ""
+    base <- getText "rubyBase"
+    annotation <- getText "rt"
+    return $ TextRun $
+      if T.null annotation
+         then base
+         else base <> "(" <> annotation <> ")"
   | otherwise = throwError WrongElem
 
 -- The char attribute is a hex string
@@ -1352,7 +1571,7 @@ elemToRunElems ns element
                     foldr ((<|>) . (flip findAttr fontElem . qualName))
                          Nothing ["ascii", "hAnsi"]
                       >>= textToFont
-       local (setFont font) (mapD (elemToRunElem ns) (elChildren element))
+       local (setFont font) (mapElemsD ns (elemToRunElem ns) (elChildren element))
 elemToRunElems _ _ = throwError WrongElem
 
 setFont :: Maybe Font -> ReaderEnv -> ReaderEnv
@@ -1364,23 +1583,36 @@ findBlip el = do
   -- return svg if present:
   filterElementName (\(QName tag _ _) -> tag == "svgBlip") el `mplus` pure blip
 
+-- | Checks if any style in the style hierarchy is a caption style.
 hasCaptionStyle :: ParagraphStyle -> Bool
-hasCaptionStyle parstyle = any (isCaptionStyleName . pStyleName) (pStyle parstyle)
+hasCaptionStyle =
+  any (isCaptionStyleName . pStyleName) . concatMap nestedStyles . pStyle
  where -- note that these are case insensitive:
    isCaptionStyleName "caption" = True
    isCaptionStyleName "table caption" = True
    isCaptionStyleName "image caption" = True
    isCaptionStyleName _ = False
 
+   -- Gets all the style names in the style hierarchy
+   nestedStyles :: ParStyle -> [ParStyle]
+   nestedStyles ps = ps : maybe [] nestedStyles (psParentStyle ps)
+
 stripCaptionLabel :: [Element] -> [Element]
 stripCaptionLabel els =
-  if any isNumberElt els
-     then dropWhile (not . isNumberElt) els
-     else els
+    if null afters
+       then els
+       else filter isBookmark befores <> dropNumber afters
   where
-    isNumberElt el@(Element name attribs _ _) =
+    (befores, afters) = break isNumberElt els
+    isBookmark el = let name = elName el
+                    in  qName name == "bookmarkStart" || qName name == "bookmarkEnd"
+    -- A w:fldSimple carries the number as its result: drop it with the label.
+    dropNumber (el:rest) | qName (elName el) == "fldSimple" = rest
+    dropNumber rest = rest
+    isNumberElt el =
+       let name = elName el in
        (qName name == "fldSimple" &&
-             case lookupAttrBy ((== "instr") . qName) attribs of
+             case findAttrBy ((== "instr") . qName) el of
                Nothing -> False
                Just instr -> "Table" `elem` T.words instr ||
                              "Figure" `elem` T.words instr) ||
@@ -1402,8 +1634,9 @@ isNamespace primary secondary url =
    snakeToCamel "extended-properties" = "extendedProperties"
    snakeToCamel x = x
 
-matchQName :: Text -> Text -> Maybe Text -> Text -> QName -> Bool
+matchQName :: Text -> Text -> Maybe BS.ByteString -> BS.ByteString -> QName
+           -> Bool
 matchQName primary secondary mbprefix name (QName name' mbns' mbprefix') =
   name == name' &&
   (isNothing mbprefix || mbprefix' == mbprefix) &&
-  maybe True (isNamespace primary secondary) mbns'
+  maybe True (isNamespace primary secondary . decodeUtf8) mbns'

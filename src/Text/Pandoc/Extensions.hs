@@ -1,4 +1,3 @@
-{-# LANGUAGE CPP                        #-}
 {-# LANGUAGE DeriveDataTypeable         #-}
 {-# LANGUAGE DeriveGeneric              #-}
 {-# LANGUAGE OverloadedStrings          #-}
@@ -84,6 +83,7 @@ data Extension =
     | Ext_gutenberg           -- ^ Use Project Gutenberg conventions for plain
     | Ext_hard_line_breaks    -- ^ All newlines become hard line breaks
     | Ext_header_attributes   -- ^ Explicit header attributes {#id .class k=v}
+    | Ext_table_attributes    -- ^ Explicit table attributes after caption
     | Ext_ignore_line_breaks  -- ^ Newlines in paragraphs are ignored
     | Ext_implicit_figures    -- ^ A paragraph with just an image is a figure
     | Ext_implicit_header_references -- ^ Implicit reference links for headers
@@ -253,6 +253,7 @@ pandocExtensions = extensionsFromList
   , Ext_task_lists
   , Ext_auto_identifiers
   , Ext_header_attributes
+  , Ext_table_attributes
   , Ext_link_attributes
   , Ext_implicit_header_references
   , Ext_line_blocks
@@ -519,6 +520,7 @@ getAllExtensions f = universalExtensions <> getAll f
        , Ext_rebase_relative_paths
        , Ext_wikilinks_title_after_pipe
        , Ext_wikilinks_title_before_pipe
+       , Ext_alerts
        ]
   getAll "markdown_strict"   = allMarkdownExtensions
   getAll "markdown_phpextra" = allMarkdownExtensions
@@ -533,13 +535,20 @@ getAllExtensions f = universalExtensions <> getAll f
     , Ext_styles
     , Ext_citations
     ]
+  getAll "doc"             = autoIdExtensions <> extensionsFromList
+    [ Ext_empty_paragraphs
+    , Ext_styles
+    , Ext_citations
+    ]
   getAll "opendocument"    = extensionsFromList
     [ Ext_empty_paragraphs
     , Ext_native_numbering
     , Ext_xrefs_name
     , Ext_xrefs_number
     ]
-  getAll "odt"             = getAll "opendocument" <> autoIdExtensions
+  getAll "odt"             = getAll "opendocument" <> autoIdExtensions <>
+    extensionsFromList [ Ext_styles ]
+  getAll "fodt"            = getAll "odt"
   getAll "muse"            = autoIdExtensions <>
     extensionsFromList
     [ Ext_amuse ]
@@ -659,6 +668,8 @@ getAllExtensions f = universalExtensions <> getAll f
   getAll "mediawiki"       = autoIdExtensions <>
     extensionsFromList
     [ Ext_smart ]
-  getAll "typst"           = extensionsFromList [Ext_citations, Ext_smart]
+  getAll "typst"           = autoIdExtensions <>
+    extensionsFromList [Ext_citations, Ext_smart]
   getAll "djot"            = extensionsFromList [Ext_sourcepos]
+  getAll "man"             = autoIdExtensions
   getAll _                 = mempty

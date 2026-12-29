@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 {-
 Copyright (C) 2012-2024 John MacFarlane <jgm@berkeley.edu>
 
@@ -18,6 +19,8 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 -}
 import Text.Pandoc
 import Text.Pandoc.MIME
+import Text.Pandoc.Shared (stringify, stringifyInlines)
+import Text.Pandoc.MediaBag (mediaItems)
 import Control.DeepSeq (force)
 import Control.Monad.Except (throwError)
 import qualified Text.Pandoc.UTF8 as UTF8
@@ -26,80 +29,118 @@ import qualified Data.Text as T
 import Test.Tasty.Bench
 -- import Gauge
 import qualified Data.ByteString.Lazy as BL
-import Data.Maybe (mapMaybe)
 import Data.List (sortOn)
 import Text.Pandoc.Format (FlavoredFormat(..))
+import System.IO.Temp
+import Data.Maybe
 
-readerBench :: Pandoc
+-- | Run a benchmarked action in 'PandocIO' (the monad used by the
+-- pandoc executable), with the sample's media in the media bag.
+-- Verbosity is set to ERROR so that warnings aren't printed.
+runBench :: [(FilePath, MimeType, BL.ByteString)] -> PandocIO a -> IO a
+runBench imgs action = either (error . show) id <$> runIO (do
+  setVerbosity ERROR
+  mapM_ (\(fp,mt,bs) -> insertMedia fp (Just mt) bs) imgs
+  action)
+
+-- Note: readers and writers must be obtained via 'getReader' and
+-- 'getWriter' at type 'PandocIO', so that the SPECIALIZE rules for
+-- PandocIO fire, as they do in the pandoc executable.
+readerBench :: [(FilePath, MimeType, BL.ByteString)]
+            -> Pandoc
             -> T.Text
-            -> Maybe Benchmark
-readerBench _ name
-  | name `elem` ["bibtex", "biblatex", "csljson"] = Nothing
-readerBench doc name = either (const Nothing) Just $
-  runPure $ do
+            -> IO (Maybe Benchmark)
+readerBench _ _ name
+  | name `elem` ["bibtex", "biblatex", "csljson"] = pure Nothing
+readerBench imgs doc name = either (const Nothing) Just <$>
+  runIO (do
+    setVerbosity ERROR
     (rdr, rexts) <- getReader $ FlavoredFormat name mempty
     (wtr, wexts) <- getWriter $ FlavoredFormat name mempty
-    tmpl <- Just <$> compileDefaultTemplate name
+    tpl <- compileDefaultTemplate name
     case (rdr, wtr) of
       (TextReader r, TextWriter w) -> do
         inp <- w def{ writerWrapText = WrapAuto
                     , writerExtensions = wexts
-                    , writerTemplate = tmpl } doc
-        return $ bench (T.unpack name) $
-          nf (either (error . show) id . runPure . r def) inp
+                    , writerTemplate = Just tpl } doc
+        return $ bench (T.unpack name)
+               $ nfAppIO (\x -> runBench imgs (r def{readerExtensions = rexts} x))
+                         inp
       (ByteStringReader r, ByteStringWriter w) -> do
         inp <- w def{ writerWrapText = WrapAuto
                     , writerExtensions = wexts
-                    , writerTemplate = tmpl } doc
-        return $ bench (T.unpack name) $
-          nf (either (error . show) id .
-                runPure . r def{readerExtensions = rexts}) inp
+                    , writerTemplate = Just tpl } doc
+        return $ bench (T.unpack name)
+               $ nfAppIO (\x -> runBench imgs (r def{readerExtensions = rexts} x))
+                         inp
       _ -> throwError $ PandocSomeError $ "text/bytestring format mismatch: "
-                           <> name
+                           <> name)
 
-getImages :: IO [(FilePath, MimeType, BL.ByteString)]
-getImages = do
-  ll <- B.readFile "test/lalune.jpg"
-  mv <- B.readFile "test/movie.jpg"
-  return [("lalune.jpg", "image/jpg", BL.fromStrict ll)
-         ,("movie.jpg", "image/jpg", BL.fromStrict mv)]
+getSample :: FilePath -> IO (Pandoc, [(FilePath, MimeType, BL.ByteString)])
+getSample fp = do
+  inp <- UTF8.toText <$> B.readFile fp
+  let opts = def
+  doc' <- runIOorExplode $ do
+            (_, rexts) <- getReader $ FlavoredFormat "markdown" mempty
+            readMarkdown
+              opts{ readerExtensions = enableExtension Ext_rebase_relative_paths
+                                              rexts }
+              [(fp, inp)]
+  withSystemTempDirectory "pandoc-bench-resources" $ \tmpdir ->
+    runIOorExplode $ do
+      doc <- extractMedia tmpdir doc'
+      fillMediaBag doc
+      items <- mediaItems <$> getMediaBag
+      pure $! (doc, items)
 
 writerBench :: [(FilePath, MimeType, BL.ByteString)]
             -> Pandoc
             -> T.Text
-            -> Maybe Benchmark
+            -> IO (Maybe Benchmark)
 writerBench _ _ name
-  | name `elem` ["bibtex", "biblatex", "csljson"] = Nothing
-writerBench imgs doc name = either (const Nothing) Just $
-  runPure $ do
+  | name `elem` ["bibtex", "biblatex", "csljson"] = pure Nothing
+writerBench imgs doc name = either (const Nothing) Just <$>
+  runIO (do
+    setVerbosity ERROR
     (wtr, wexts) <- getWriter $ FlavoredFormat name mempty
+    tpl <- compileDefaultTemplate name
+    let opts = def{ writerExtensions = wexts, writerTemplate = Just tpl }
     case wtr of
       TextWriter writerFun ->
         return $ bench (T.unpack name)
-               $ nf (\d -> either (error . show) id $
-                       runPure $ do
-                         mapM_ (\(fp,mt,bs) -> insertMedia fp (Just mt) bs) imgs
-                         writerFun def{ writerExtensions = wexts} d)
-                    doc
+               $ nfAppIO (\d -> runBench imgs (writerFun opts d)) doc
       ByteStringWriter writerFun ->
         return $ bench (T.unpack name)
-               $ nf (\d -> either (error . show) id $
-                       runPure $ do
-                         mapM_ (\(fp,mt,bs) -> insertMedia fp (Just mt) bs) imgs
-                         writerFun def{ writerExtensions = wexts} d)
-                    doc
+               $ nfAppIO (\d -> runBench imgs (writerFun opts d)) doc)
+
+-- | A large inline sequence exercising both the common constructors
+-- and the ones 'stringify' special-cases ('Quoted', 'Note', 'Cite').
+bigInlines :: [Inline]
+bigInlines = concat $ replicate 1000
+  [ Str "Lorem", Space
+  , Emph [Str "ipsum", Space, Strong [Str "dolor"]], Space
+  , Quoted DoubleQuote [Str "sit", Space, Str "amet"], SoftBreak
+  , Link nullAttr [Str "consectetur"] ("https://example.com", "title")
+  , Space, Code nullAttr "adipiscing", Space
+  , Note [Para [Str "footnote", Space, Emph [Str "text"]]]
+  , Cite [] [Str "elit"], LineBreak
+  ]
 
 main :: IO ()
 main = do
-  inp <- UTF8.toText <$> B.readFile "test/testsuite.txt"
-  let opts = def
-  let doc = either (error . show) force $ runPure $ readMarkdown opts inp
-  defaultMain
-    [ env getImages $ \imgs ->
-      bgroup "writers" $ mapMaybe (writerBench imgs doc . fst)
-                         (sortOn fst
-                           writers :: [(T.Text, Writer PandocPure)])
-    , bgroup "readers" $ mapMaybe (readerBench doc . fst)
-                         (sortOn fst
-                           readers :: [(T.Text, Reader PandocPure)])
+  (doc, imgs) <- getSample "benchmark/sample.md"
+  writerBenches <- catMaybes <$>
+    mapM (writerBench imgs doc . fst)
+         (sortOn fst writers :: [(T.Text, Writer PandocIO)])
+  readerBenches <- catMaybes <$>
+    mapM (readerBench imgs doc . fst)
+         (sortOn fst readers :: [(T.Text, Reader PandocIO)])
+  defaultMain $
+    [ bgroup "writers" writerBenches
+    , bgroup "readers" readerBenches
+    , env (pure $ force bigInlines) $ \ils ->
+      bgroup "stringify"
+        [ bench "stringify" $ nf stringify ils
+        , bench "stringifyInlines" $ nf stringifyInlines ils
+        ]
     ]

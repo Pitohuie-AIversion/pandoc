@@ -1,4 +1,3 @@
-{-# LANGUAGE CPP                 #-}
 {-# LANGUAGE FlexibleContexts    #-}
 {-# LANGUAGE LambdaCase          #-}
 {-# LANGUAGE OverloadedStrings   #-}
@@ -21,7 +20,7 @@ module Text.Pandoc.App.OutputSettings
   , optToOutputSettings
   , sandbox'
   ) where
-import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
 import qualified Data.Text as T
 import Text.DocTemplates (toVal, Context(..), Val(..))
 import qualified Control.Exception as E
@@ -32,7 +31,8 @@ import Data.Char (toLower)
 import Data.List (find)
 import Data.Maybe (catMaybes, fromMaybe)
 import Skylighting (defaultSyntaxMap)
-import Skylighting.Parser (addSyntaxDefinition, parseSyntaxDefinition)
+import Skylighting.Parser (addSyntaxDefinition, parseSyntaxDefinition,
+                           resolveKeywords)
 import System.Directory (getCurrentDirectory)
 import System.Exit (exitSuccess)
 import System.FilePath
@@ -63,6 +63,8 @@ data OutputSettings m = OutputSettings
 -- | Get output settings from command line options.
 optToOutputSettings :: (PandocMonad m, MonadIO m)
                     => ScriptingEngine -> Opt -> m (OutputSettings m)
+{-# SPECIALIZE optToOutputSettings
+      :: ScriptingEngine -> Opt -> PandocIO (OutputSettings PandocIO) #-}
 optToOutputSettings scriptingEngine opts = do
   let outputFile = fromMaybe "-" (optOutputFile opts)
 
@@ -161,10 +163,13 @@ optToOutputSettings scriptingEngine opts = do
         res <- liftIO (parseSyntaxDefinition f)
         case res of
               Left errstr -> throwError $ PandocSyntaxMapError $ T.pack errstr
-              Right syn   -> return $ addSyntaxDefinition syn existingmap
+              Right syn   -> return $
+                addSyntaxDefinition syn existingmap
 
-  syntaxMap <- foldM addSyntaxMap defaultSyntaxMap
-                     (optSyntaxDefinitions opts)
+  syntaxMap <- case optSyntaxDefinitions opts of
+                  [] -> return defaultSyntaxMap
+                  sdefs -> resolveKeywords <$>
+                            foldM addSyntaxMap defaultSyntaxMap sdefs
 
   hlStyle <- case optSyntaxHighlighting opts of
     NoHighlightingString        -> pure NoHighlighting
@@ -176,12 +181,12 @@ optToOutputSettings scriptingEngine opts = do
       setListVariableM k vs ctx = do
         let ctxMap = unContext ctx
         return $ Context $
-          case M.lookup k ctxMap of
-              Just (ListVal xs) -> M.insert k
+          case OM.lookup k ctxMap of
+              Just (ListVal xs) -> OM.insert k
                                   (ListVal $ xs ++ map toVal vs) ctxMap
-              Just v -> M.insert k
+              Just v -> OM.insert k
                          (ListVal $ v : map toVal vs) ctxMap
-              Nothing -> M.insert k (toVal vs) ctxMap
+              Nothing -> OM.insert k (toVal vs) ctxMap
 
   let getTextContents fp = (fst <$> fetchItem (T.pack fp)) >>= toTextM fp
 
@@ -237,7 +242,7 @@ optToOutputSettings scriptingEngine opts = do
         , writerTableOfContents  = optTableOfContents opts
         , writerListOfFigures    = optListOfFigures opts
         , writerListOfTables     = optListOfTables opts
-        , writerHTMLMathMethod   = optHTMLMathMethod opts
+        , writerMathMethod       = optMathMethod opts
         , writerIncremental      = optIncremental opts
         , writerCiteMethod       = optCiteMethod opts
         , writerNumberSections   = optNumberSections opts
@@ -283,7 +288,7 @@ optToOutputSettings scriptingEngine opts = do
 -- | Set text value in text context unless it is already set.
 setVariableM :: Monad m
              => T.Text -> T.Text -> Context T.Text -> m (Context T.Text)
-setVariableM key val (Context ctx) = return $ Context $ M.alter go key ctx
+setVariableM key val (Context ctx) = return $ Context $ OM.alter go key ctx
   where go Nothing             = Just $ toVal val
         go (Just x)            = Just x
 

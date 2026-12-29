@@ -18,33 +18,36 @@ module Text.Pandoc.Readers.EPUB
   where
 
 import Codec.Archive.Zip (Archive (..), Entry(..), findEntryByPath, fromEntry,
-                          toArchiveOrFail)
+                          isEncryptedEntry, toArchiveOrFail)
 import Control.DeepSeq (NFData, deepseq)
 import Control.Monad (guard, liftM, liftM2, mplus)
 import Control.Monad.Except (throwError)
-import qualified Data.ByteString.Lazy as BL (ByteString)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BL
+import Data.List (find)
 import qualified Data.Text as T
 import Data.Text (Text)
+import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import qualified Data.Map as M (Map, elems, fromList, lookup)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (listToMaybe, mapMaybe)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TL
 import Network.URI (unEscapeString, parseRelativeReference, URI(..))
 import System.FilePath (dropFileName, dropFileName, normalise, splitFileName,
                         takeFileName, (</>))
 import qualified Text.Pandoc.Builder as B
-import Text.Pandoc.Class.PandocMonad (PandocMonad, insertMedia)
+import Text.Pandoc.Class.PandocMonad (PandocMonad, insertMedia, report)
 import Text.Pandoc.Definition hiding (Attr)
 import Text.Pandoc.Error
 import Text.Pandoc.Extensions (Extension (Ext_raw_html), enableExtension)
+import Text.Pandoc.Logging (LogMessage (CouldNotFetchResource))
 import Text.Pandoc.MIME (MimeType)
 import Text.Pandoc.Options (ReaderOptions (..))
 import Text.Pandoc.Readers.HTML (readHtml)
 import Text.Pandoc.Shared (addMetaField, collapseFilePath, tshow)
 import Text.Pandoc.URI (escapeURI)
-import qualified Text.Pandoc.UTF8 as UTF8 (toTextLazy)
 import Text.Pandoc.Walk (query, walk)
-import Text.Pandoc.XML.Light
+import Text.Pandoc.XML.Compact.Element
 
 type Items = M.Map Text (FilePath, MimeType)
 
@@ -53,6 +56,15 @@ readEPUB opts bytes = case toArchiveOrFail bytes of
   Right archive -> archiveToEPUB opts archive
   Left  e       -> throwError $ PandocParseError $
                      "Couldn't extract ePub file: " <> T.pack e
+
+-- | Return the uncompressed contents of an entry, rejecting ZIP encryption,
+-- which is not supported by the EPUB reader.
+entryContents :: PandocMonad m => Entry -> m BL.ByteString
+entryContents entry
+  | isEncryptedEntry entry =
+      throwError . PandocParseError $
+        "Unsupported encrypted ZIP entry: " <> T.pack (eRelativePath entry)
+  | otherwise = return $ fromEntry' entry
 
 -- runEPUB :: Except PandocError a -> Either PandocError a
 -- runEPUB = runExcept
@@ -87,7 +99,8 @@ archiveToEPUB os archive = do
     mimeToReader "application/xhtml+xml" (unEscapeString -> root)
                                          (unEscapeString -> path) = do
       fname <- findEntryByPathE (root </> path) archive
-      html <- readHtml os' . TL.toStrict . TL.decodeUtf8 $ fromEntry fname
+      chapter <- entryContents fname
+      html <- readHtml os' . TL.toStrict . TL.decodeUtf8 $ chapter
       return $ fixInternalReferences path html
     mimeToReader s _ (unEscapeString -> path)
       | s `elem` imageMimes = return $ imageToPandoc path
@@ -102,12 +115,17 @@ fetchImages :: PandocMonad m
             -> Pandoc
             -> m ()
 fetchImages mimes root arc (query iq -> links) =
-    mapM_ (uncurry3 insertMedia) (mapMaybe getEntry links)
+    mapM_ insertEntry links
   where
-    getEntry link =
-        let abslink = normalise (unEscapeString (root </> link)) in
-        (link , lookup link mimes, ) . fromEntry
-          <$> findEntryByPath abslink arc
+    insertEntry link = do
+        let abslink = normalise (unEscapeString (root </> link))
+        case findEntryByPath abslink arc of
+          Just entry | isEncryptedEntry entry ->
+              report $ CouldNotFetchResource (T.pack abslink)
+                "encrypted ZIP entry is not supported"
+          Just entry ->
+              insertMedia link (lookup link mimes) (fromEntry' entry)
+          Nothing -> return ()
 
 iq :: Inline -> [FilePath]
 iq (Image _ _ (url, _)) = [T.unpack url]
@@ -187,11 +205,17 @@ getManifest archive = do
   docElem <- parseXMLDocE metaEntry
   let namespaces = mapMaybe attrToNSPair (elAttribs docElem)
   ns <- mkE "xmlns not in namespaces" (lookup "xmlns" namespaces)
-  as <- fmap (map attrToPair . elAttribs)
-    (findElementE (QName "rootfile" (Just ns) Nothing) docElem)
-  manifestFile <- T.unpack <$> mkE "Root not found" (lookup "full-path" as)
+  let rootfileQName = QName "rootfile" (Just (encodeUtf8 ns)) Nothing
+      rootfiles = filterElementsName (== rootfileQName) docElem
+      isPackageRootfile e =
+        fmap (T.toLower . T.strip) (findAttr (emptyName "media-type") e) ==
+          Just "application/oebps-package+xml"
+  as <- fmap (map attrToPair . elAttribs) $
+    mkE "Root not found" $
+      find isPackageRootfile rootfiles `mplus` listToMaybe rootfiles
+  manifestFile <- T.unpack <$>
+    mkE "Root file has no full-path attribute" (lookup "full-path" as)
   let rootdir = dropFileName manifestFile
-  --mime <- lookup "media-type" as
   manifest <- findEntryByPathE manifestFile archive
   (rootdir,) <$> parseXMLDocE manifest
 
@@ -263,28 +287,25 @@ foldM' f z (x:xs) = do
   z' <- f z x
   z' `deepseq` foldM' f z' xs
 
-uncurry3 :: (a -> b -> c -> d) -> (a, b, c) -> d
-uncurry3 f (a, b, c) = f a b c
-
 -- Utility
 
 stripNamespace :: QName -> Text
-stripNamespace (QName v _ _) = v
+stripNamespace (QName v _ _) = decodeUtf8 v
 
 attrToNSPair :: Attr -> Maybe (Text, Text)
 attrToNSPair (Attr (QName "xmlns" _ _) val) = Just ("xmlns", val)
 attrToNSPair _                              = Nothing
 
-attrToPair :: Attr -> (Text, Text)
+attrToPair :: Attr -> (BS.ByteString, Text)
 attrToPair (Attr (QName name _ _) val) = (name, val)
 
-defaultNameSpace :: Maybe Text
+defaultNameSpace :: Maybe BS.ByteString
 defaultNameSpace = Just "http://www.idpf.org/2007/opf"
 
-dfName :: Text -> QName
+dfName :: BS.ByteString -> QName
 dfName s = QName s defaultNameSpace Nothing
 
-emptyName :: Text -> QName
+emptyName :: BS.ByteString -> QName
 emptyName s = QName s Nothing Nothing
 
 -- Convert Maybe interface to Either
@@ -297,10 +318,11 @@ findEntryByPathE (normalise . unEscapeString -> path) a =
   mkE ("No entry on path: " <> T.pack path) $ findEntryByPath path a
 
 parseXMLDocE :: PandocMonad m => Entry -> m Element
-parseXMLDocE entry =
-  either (throwError . PandocXMLError fp) return $ parseXMLElement doc
+parseXMLDocE entry = do
+  contents <- entryContents entry
+  either (throwError . PandocXMLError fp) return $
+    parseXMLElementFromBytes contents
  where
-  doc = UTF8.toTextLazy . fromEntry $ entry
   fp  = T.pack $ eRelativePath entry
 
 findElementE :: PandocMonad m => QName -> Element -> m Element
@@ -309,3 +331,14 @@ findElementE e x =
 
 mkE :: PandocMonad m => Text -> Maybe a -> m a
 mkE s = maybe (throwError . PandocParseError $ s) return
+
+-- | Like 'fromEntry', but re-encodes UTF-16 as UTF-8 if the content
+-- begins with a UTF-16 BOM (FF FE, little-endian, or FE FF, big-endian).
+fromEntry' :: Entry -> BL.ByteString
+fromEntry' = reEncode . fromEntry
+ where
+   reEncode bs =
+     case BL.unpack $ BL.take 2 bs of
+       [0xFF, 0xFE] -> TL.encodeUtf8 . TL.decodeUtf16LE $ bs
+       [0xFE, 0xFF] -> TL.encodeUtf8 . TL.decodeUtf16BE $ bs
+       _ -> bs

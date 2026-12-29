@@ -21,12 +21,14 @@ module Text.Pandoc.Writers.JATS
   , writeJatsPublishing
   , writeJatsArticleAuthoring
   ) where
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Control.Applicative ((<|>))
 import Control.Monad
 import Control.Monad.Reader
 import Control.Monad.State
 import Data.Generics (everywhere, mkT)
 import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
 import Data.Maybe (fromMaybe, listToMaybe, isNothing)
 import Data.Time (toGregorian, Day, parseTimeM, defaultTimeLocale, formatTime)
 import qualified Data.Text as T
@@ -104,15 +106,18 @@ addCreditNames context =
 
 -- | Convert a @'Pandoc'@ document to JATS (Archiving and Interchange
 -- Tag Set.)
+{-# SPECIALIZE writeJatsArchiving :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeJatsArchiving :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeJatsArchiving = writeJats TagSetArchiving
 
 -- | Convert a @'Pandoc'@ document to JATS (Journal Publishing Tag Set.)
+{-# SPECIALIZE writeJatsPublishing :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeJatsPublishing :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeJatsPublishing = writeJats TagSetPublishing
 
 -- | Convert a @'Pandoc'@ document to JATS (Archiving and Interchange
 -- Tag Set.)
+{-# SPECIALIZE writeJatsArticleAuthoring :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeJatsArticleAuthoring :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeJatsArticleAuthoring = writeJats TagSetArticleAuthoring
 
@@ -170,9 +175,7 @@ docToJATS opts (Pandoc meta blocks') = do
                              (Header lev (ident,hcls,hkvs) hils : rs) : bs)
       splitBackBlocks b (fs, bs) = (b:fs, bs)
   let (bodyblocks, backblocks) = foldr splitBackBlocks ([],[]) blocks
-  let colwidth = if writerWrapText opts == WrapAuto
-                    then Just $ writerColumns opts
-                    else Nothing
+  let colwidth = wrapColumns opts
   metadata <- metaToContext opts
                  (blocksToJATS opts . makeSections False (Just startLvl))
                  (fmap chomp . inlinesToJATS opts)
@@ -195,7 +198,7 @@ docToJATS opts (Pandoc meta blocks') = do
                Nothing  -> NullVal
                Just day ->
                  let (y,m,d) = toGregorian day
-                 in  MapVal . Context $ M.fromList
+                 in  MapVal . Context $ OM.fromList
                       [("year" :: Text, SimpleVal $ text $ show y)
                       ,("month", SimpleVal $ text $ show m)
                       ,("day", SimpleVal $ text $ show d)
@@ -210,7 +213,7 @@ docToJATS opts (Pandoc meta blocks') = do
               $ addCreditNames
               $ resetField "title" title'
               $ resetField "date" date
-              $ defField "mathml" (case writerHTMLMathMethod opts of
+              $ defField "mathml" (case writerMathMethod opts of
                                         MathML -> True
                                         _      -> False) metadata
   return $ render colwidth $
@@ -239,11 +242,6 @@ wrappedBlocksToJATS needsWrap opts =
         if needsWrap b
            then inTags True "p" [("specific-use","wrapper")] inner
            else inner
-
--- | Auxiliary function to convert Plain block to Para.
-plainToPara :: Block -> Block
-plainToPara (Plain x) = Para x
-plainToPara x         = x
 
 -- | Convert a list of pairs of terms and definitions into a list of
 -- JATS varlistentrys.
@@ -302,13 +300,19 @@ languageFor opts classes =
 codeAttr :: WriterOptions -> Attr -> (Text, [(Text, Text)])
 codeAttr opts (ident,classes,kvs) = (lang, attr)
     where
-       attr = [("id", escapeNCName ident) | not (T.null ident)] ++
+       attr = idAttr opts ident ++
               [("language",lang) | not (T.null lang)] ++
               [(k,v) | (k,v) <- kvs, k `elem` ["code-type",
                 "code-version", "executable",
                 "language-version", "orientation",
                     "platforms", "position", "specific-use"]]
        lang  = languageFor opts classes
+
+-- | The id attribute for an element, with the identifier prefix added.
+idAttr :: WriterOptions -> Text -> [(Text, Text)]
+idAttr opts ident =
+  [("id", writerIdentifierPrefix opts <> escapeNCName ident)
+  | not (T.null ident)]
 
 -- <break/> is only allowed as a direct child of <td> or <title> or
 -- <article-title>
@@ -319,10 +323,8 @@ fixLineBreak x = x
 -- | Convert a Pandoc block element to JATS.
 blockToJATS :: PandocMonad m => WriterOptions -> Block -> JATS m (Doc Text)
 blockToJATS opts (Div (id',"section":_,kvs) (Header _lvl (_,_,hkvs) ils : xs)) = do
-  let idAttr = [ ("id", writerIdentifierPrefix opts <> escapeNCName id')
-               | not (T.null id')]
   let otherAttrs = ["sec-type", "specific-use"]
-  let attribs = idAttr ++ [(k,v) | (k,v) <- kvs, k `elem` otherAttrs]
+  let attribs = idAttr opts id' ++ [(k,v) | (k,v) <- kvs, k `elem` otherAttrs]
   title' <- inlinesToJATS opts (map fixLineBreak ils)
   let label = if writerNumberSections opts
                  then
@@ -336,7 +338,7 @@ blockToJATS opts (Div (id',"section":_,kvs) (Header _lvl (_,_,hkvs) ils : xs)) =
       inTagsSimple "title" title' $$ contents
 -- Bibliography reference:
 blockToJATS opts (Div (ident,_,_) [Para lst]) | "ref-" `T.isPrefixOf` ident =
-  inTags True "ref" [("id", escapeNCName ident)] .
+  inTags True "ref" (idAttr opts ident) .
   inTagsSimple "mixed-citation" <$>
   inlinesToJATS opts lst
 blockToJATS opts (Div ("refs",_,_) xs) = do
@@ -353,26 +355,37 @@ blockToJATS opts (Div ("refs",_,_) xs) = do
   return $ inTagsIndented "ref-list" contents
 blockToJATS opts (Div (ident,[cls],kvs) bs) | cls `elem` ["fig", "caption", "table-wrap"] = do
   contents <- blocksToJATS opts bs
-  let attr = [("id", escapeNCName ident) | not (T.null ident)] ++
+  let attr = idAttr opts ident ++
              [("xml:lang",l) | ("lang",l) <- kvs] ++
              [(k,v) | (k,v) <- kvs, k `elem` ["specific-use",
                  "content-type", "orientation", "position"]]
   return $ inTags True cls attr contents
 blockToJATS opts (Div (ident,_,kvs) bs) = do
   contents <- blocksToJATS opts bs
-  let attr = [("id", escapeNCName ident) | not (T.null ident)] ++
-             [("xml:lang",l) | ("lang",l) <- kvs] ++
-             [(k,v) | (k,v) <- kvs, k `elem` ["specific-use",
-                 "content-type", "orientation", "position"]]
-  return $ inTags True "boxed-text" attr contents
+  -- Attributes that are allowed on both @<p>@ and @<boxed-text>@ elements
+  let generic_attr = idAttr opts ident ++
+                     [("xml:lang",l) | ("lang",l) <- kvs] ++
+                     [(k,v) | (k,v) <- kvs, k `elem` ["specific-use",
+                                                      "content-type"]]
+  let boxed_attr = [(k,v) | (k,v) <- kvs, k `elem` ["orientation", "position"]]
+  let isPlain Plain{} = True
+      isPlain _ = False
+  return $
+    if null generic_attr && null boxed_attr
+    then contents
+    else -- The contents must be wrapped in an appropriate element.
+      let element = if null boxed_attr && all isPlain bs
+                    then "p"
+                    else "boxed-text"
+      in inTags True element (generic_attr <> boxed_attr) contents
 blockToJATS opts (Header _ _ title) = do
   title' <- inlinesToJATS opts (map fixLineBreak title)
   return $ inTagsSimple "title" title'
 -- Special cases for bare images, which are rendered as graphics
-blockToJATS _opts (Plain [Image attr alt tgt]) =
-  return $ graphic attr alt tgt
-blockToJATS _opts (Para [Image attr alt tgt]) =
-  return $ graphic attr alt tgt
+blockToJATS opts (Plain [Image attr alt tgt]) =
+  return $ graphic opts attr alt tgt
+blockToJATS opts (Para [Image attr alt tgt]) =
+  return $ graphic opts attr alt tgt
 -- No Plain, everything needs to be in a block-level tag
 blockToJATS opts (Plain lst) = blockToJATS opts (Para lst)
 blockToJATS opts (Para lst) =
@@ -434,17 +447,41 @@ blockToJATS opts (Figure (ident, _, kvs) (Caption _short longcapt) body) = do
   -- Remove the alt text from images if it's the same as the caption text.
   let unsetAltIfDupl = \case
         Image attr alt tgt
-          | stringify alt == stringify longcapt -> Image attr [] tgt
+          | stringifyInlines alt == stringify longcapt -> Image attr [] tgt
         inline -> inline
   capt <- if null longcapt
           then pure empty
           else inTagsSimple "caption" <$> blocksToJATS opts longcapt
-  figbod <- blocksToJATS opts $ walk unsetAltIfDupl body
-  let figattr = [("id", escapeNCName ident) | not (T.null ident)] ++
-                [(k,v) | (k,v) <- kvs
-                       , k `elem` [ "fig-type", "orientation"
-                                  , "position", "specific-use"]]
-  return $ inTags True "fig" figattr $ capt $$ figbod
+
+  -- We handle the element specially if it's a figure with subfigures, i.e., if
+  -- all immediate children are figures themselves.
+  let hasSubfigures = all (\case { Figure{} -> True; _ -> False}) body
+      needsWrapping = if hasSubfigures
+                      then (const False)
+                      else \case
+                        -- Wrap all figure content elements, except for those
+                        -- allowed as direct subelements.
+                        BlockQuote{}    -> False
+                        CodeBlock{}     -> False
+                        Para{}          -> False
+                        Plain [Image{}] -> False
+                        Plain [Math{}]  -> False
+                        Table{}         -> False
+                        _               -> True
+
+  children <- wrappedBlocksToJATS needsWrapping opts $ walk unsetAltIfDupl body
+  let (tag, allowedAttributes) =
+        if hasSubfigures
+        then ( "fig-group"
+             , ["content-type", "orientation", "position", "specific-use"]
+             )
+        else ("fig"
+             , ["fig-type", "orientation", "position", "specific-use"]
+             )
+  let xmlattr =  idAttr opts ident ++
+                 [(k,v) | (k,v) <- kvs
+                        , k `elem` allowedAttributes]
+  return $ inTags True tag xmlattr $ capt $$ children
 
 -- | Convert a list of inline elements to JATS.
 inlinesToJATS :: PandocMonad m => WriterOptions -> [Inline] -> JATS m (Doc Text)
@@ -452,7 +489,7 @@ inlinesToJATS opts lst = hcat <$> mapM (inlineToJATS opts) (fixCitations lst)
   where
    fixCitations [] = []
    fixCitations (x:xs) | needsFixing x =
-     x : Str (stringify ys) : fixCitations zs
+     x : Str (stringifyInlines ys) : fixCitations zs
      where
        needsFixing (RawInline (Format "jats") z) =
            "<pub-id pub-id-type=" `T.isPrefixOf` z
@@ -509,19 +546,20 @@ inlineToJATS opts (Note contents) = do
       let notenum = case notes of
                       (n, _):_ -> n + 1
                       []       -> 1
-      thenote <- inTags True "fn" [("id", "fn" <> tshow notenum)]
+      thenote <- inTags True "fn" (idAttr opts ("fn" <> tshow notenum))
                      . (inTagsSimple "label" (literal $ tshow notenum) <>)
                     <$> wrappedBlocksToJATS (not . isPara) opts
                          (walk demoteHeaderAndRefs contents)
       modify $ \st -> st{ jatsNotes = (notenum, thenote) : notes }
       return $ inTags False "xref" [("ref-type", "fn"),
-                                    ("rid", "fn" <> tshow notenum)]
+                                    ("rid", writerIdentifierPrefix opts <>
+                                             "fn" <> tshow notenum)]
              $ text (show notenum)
 inlineToJATS opts (Cite _ lst) =
   inlinesToJATS opts lst
 inlineToJATS opts (Span (ident,classes,kvs) ils) = do
   contents <- inlinesToJATS opts ils
-  let commonAttr = [("id", escapeNCName ident) | not (T.null ident)] ++
+  let commonAttr = idAttr opts ident ++
                    [("xml:lang",l) | ("lang",l) <- kvs] ++
                    [(k,v) | (k,v) <- kvs,  k `elem` ["alt", "specific-use"]]
   -- A named-content element is a good fit for spans, but requires a
@@ -580,9 +618,9 @@ inlineToJATS _ (Link _attr [Str t] (T.stripPrefix "mailto:" -> Just email, _))
   return $ inTagsSimple "email" $ literal (escapeStringForXML email)
 inlineToJATS opts (Link (ident,_,kvs) txt (T.uncons -> Just ('#', src), _)) = do
   let attr = mconcat
-             [ [("id", escapeNCName ident) | not (T.null ident)]
-             , [("alt", stringify txt) | not (null txt)]
-             , [("rid", escapeNCName src)]
+             [ idAttr opts ident
+             , [("alt", stringifyInlines txt) | not (null txt)]
+             , [("rid", writerIdentifierPrefix opts <> escapeNCName src)]
              , [(k,v) | (k,v) <- kvs, k `elem` ["ref-type", "specific-use"]]
              , [("ref-type", "bibr") | "ref-" `T.isPrefixOf` src]
              ]
@@ -592,7 +630,7 @@ inlineToJATS opts (Link (ident,_,kvs) txt (T.uncons -> Just ('#', src), _)) = do
         contents <- inlinesToJATS opts txt
         return $ inTags False "xref" attr contents
 inlineToJATS opts (Link (ident,_,kvs) txt (src, tit)) = do
-  let attr = [("id", escapeNCName ident) | not (T.null ident)] ++
+  let attr = idAttr opts ident ++
              [("ext-link-type", "uri"),
               ("xlink:href", src)] ++
              [("xlink:title", tit) | not (T.null tit)] ++
@@ -602,23 +640,23 @@ inlineToJATS opts (Link (ident,_,kvs) txt (src, tit)) = do
                                               "xlink:type"]]
   contents <- inlinesToJATS opts txt
   return $ inTags False "ext-link" attr contents
-inlineToJATS _ (Image attr alt tgt) = do
-  let elattr = graphicAttr attr alt tgt
+inlineToJATS opts (Image attr alt tgt) = do
+  let elattr = graphicAttr opts attr alt tgt
   return $ case altToJATS alt of
              Nothing -> selfClosingTag "inline-graphic" elattr
              Just altTag -> inTags True "inline-graphic" elattr altTag
 
-graphic :: Attr -> [Inline] -> Target -> (Doc Text)
-graphic attr alt tgt =
-  let elattr = graphicAttr attr alt tgt
+graphic :: WriterOptions -> Attr -> [Inline] -> Target -> (Doc Text)
+graphic opts attr alt tgt =
+  let elattr = graphicAttr opts attr alt tgt
   in case altToJATS alt of
        Nothing -> selfClosingTag "graphic" elattr
        Just altTag -> inTags True "graphic" elattr altTag
 
-graphicAttr :: Attr -> [Inline] -> Target -> [(Text, Text)]
-graphicAttr (ident, _, kvs) _alt (src, tit) =
+graphicAttr :: WriterOptions -> Attr -> [Inline] -> Target -> [(Text, Text)]
+graphicAttr opts (ident, _, kvs) _alt (src, tit) =
   let (maintype, subtype) = imageMimeType src kvs
-  in [("id", escapeNCName ident) | not (T.null ident)] ++
+  in idAttr opts ident ++
      [ ("mimetype", maintype)
      , ("mime-subtype", subtype)
      , ("xlink:href", src)
@@ -635,7 +673,7 @@ altToJATS alt =
   if null alt
   then Nothing
   else Just . inTagsSimple "alt-text" .
-       hsep . map literal . T.words $ stringify alt
+       hsep . map literal . T.words $ stringifyInlines alt
 
 imageMimeType :: Text -> [(Text, Text)] -> (Text, Text)
 imageMimeType src kvs =

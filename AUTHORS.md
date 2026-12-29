@@ -2,10 +2,13 @@
 
 - Aaron Wolen
 - Adelar da Silva Queiróz
+- Agriya Khetarpal
 - Agustín Martín Barbero
 - Akash Patel
 - Akos Marton
+- Alain Lesage
 - Albert Krewinkel
+- Albert Lei
 - Alex Ivkin
 - Alex Toldaiev
 - Alex Vong
@@ -23,15 +26,19 @@
 - Amy de Buitléir
 - Anabra
 - Anders Waldenborg
+- Andonome
 - Andreas Deininger
 - Andreas Lööw
 - Andreas Scherer
+- Andrzej Rybczak
 - Andres Freund
 - Andrew Dunning
 - Andy Morris
 - Aner Lucero
 - Anti-Distinctlyminty
 - Antoine Latter
+- Anton Antich
+- Anton Melnikov
 - Antonio Terceiro
 - Arata Mizuki
 - Arata Mizuki
@@ -39,6 +46,9 @@
 - Arlo O'Keeffe
 - Artem Pelenitsyn
 - Artyom Kazak
+- Aslak Hellesøy
+- Asliddinbek Azizovich
+- Asuka
 - B. Scott Michel
 - Bastien Dumont
 - Ben Firshman
@@ -57,9 +67,11 @@
 - Brent Yorgey
 - Brian Leung
 - Bryan O'Sullivan
+- Caio Vinícius
 - Caleb McDaniel
 - Caleb Mclennan
 - Calvin Beck
+- Can H. Tartanoglu
 - Carlos Scheidegger
 - Carlos Sosa
 - Carsten Allefeld
@@ -71,22 +83,28 @@
 - Charanjit Singh
 - Charles Tapley Hoyt
 - Charlotte Koch
+- Chirag Dhamange
 - Chris Black
+- Chris Callison-Burch
 - Christian Conkle
 - Christian Christiansen
 - Christian Despres
 - Christoffer Ackelman
 - Christoffer Sawicki
 - Christophe Dervieux
+- Christopher Kenny
+- Clar Fon
 - Clare Macrae
 - Clint Adams
 - Conal Elliott
 - Cormac Relf
 - Craig S. Bosma
 - Damien Clochard
+- Dan Jacobson
 - Daniel Bergey
 - Daniel Kessler
 - Daniel Maslowski
+- Daniel Scherzer
 - Daniel T. Staal
 - Daniele D'Orazio
 - David A Roberts
@@ -107,12 +125,16 @@
 - Eigil Rischel
 - Elliot Bobrow
 - Emanuel Evans
+- Emmanuel Ferdman
 - Emerson Harkin
 - Emily Bourke
 - Emily Eisenberg
+- Enrico Spinielli
 - Eric Kow
 - Eric Schrijver
 - Eric Seidel
+- Erik Demaine
+- Erik Post
 - Erik Rask
 - Ethan Riley
 - Étienne Bersac
@@ -126,6 +148,7 @@
 - Florian Eitel
 - Florian Klink
 - Florian Kohrt
+- FoxChillz
 - Francesco Mazzoli
 - Francesco Occhipinti
 - François Gannaz
@@ -137,6 +160,7 @@
 - Fyodor Sheremetyev
 - Gabor Pali
 - Gabriel Lewertowski
+- Gaurav Vijay Jadhav
 - Gavin Beatty
 - George Stagg
 - Georgi Lyubenov
@@ -170,6 +194,7 @@
 - Ivar de Bruin
 - Ivo Clarysse
 - Jaap de Jong
+- Jacob Larkin
 - James J Balamuta
 - J. B. Rainsberger
 - J. Lewis Muir
@@ -180,6 +205,7 @@
 - Jakob Voß
 - James Aspnes
 - James P. Ascher
+- James Barlow
 - James Scott-Brown
 - Jamie F. Olson
 - Jan Larres
@@ -190,12 +216,14 @@
 - Jared Lander
 - Jason Ronallo
 - Jeff Arnold
+- Jeff Lockhart
 - Jeff Runningen
 - Jens Getreu
 - Jens Petersen
 - Jens Oehlschlägel
 - Jesse Hathaway
 - Jeremie Knuesel
+- Jeremy Levartovsky
 - Jérémy Bobbio
 - Jeroen de Haas
 - Jerry Sky
@@ -203,6 +231,7 @@
 - Jez Cope
 - Joe Hermaszewski
 - Joe Hillenbrand
+- Johan Larsson
 - John KetzerX
 - John Luke Bentley
 - John MacFarlane
@@ -215,6 +244,7 @@
 - Jonathan Dönszelmann
 - Jose Luis Duran
 - José de Mattos Neto
+- José Lorenzo Rodríguez
 - Josef Svenningsson
 - Joseph C. Sible
 - Julia Diaz
@@ -225,6 +255,7 @@
 - Justin Bogner
 - Justin Wood
 - Karl Pettersson
+- Keenan Brock
 - Keiichiro Shikano
 - Kelsey Hightower
 - Kevin Broch
@@ -232,6 +263,8 @@
 - Konstantin Zudov
 - Kristof Bastiaensen
 - Krystof Beuermann
+- Kyohei Takahashi
+- Laksh Agarwal
 - Lars-Dominik Braun
 - Laurent P. René de Cotret
 - Lawrence Chonavel
@@ -241,7 +274,7 @@
 - Lila
 - Link Swanson
 - Loïc Grobol
-- Lorenzo
+- Lu Jing
 - Lucas Escot
 - Lucas Viana
 - Lucas V. R
@@ -274,6 +307,7 @@
 - Max Bolingbroke
 - Max Heller
 - Max Rydahl Andersen
+- Meher Chaitanya
 - Merijn Verstraaten
 - Michael Beaumont
 - Michael Chladek
@@ -292,6 +326,7 @@
 - Mohamed Akram
 - Morgan Willcock
 - Morton Fox
+- Nacho García
 - Nathan Gass
 - Naveen
 - Neil Mayhew
@@ -320,6 +355,7 @@
 - Owen McGrath
 - Pablo Rodríguez
 - Pascal Wagler
+- Patrick Creighton
 - Pau RE
 - Paul Rivier
 - Paul Tilley
@@ -327,10 +363,12 @@
 - Pavol Otto
 - Per Christian Gaustad
 - Pete Ryland
+- Peter Briggs
 - Peter Fabinksi
 - Peter Wang
 - Philip Pesca
 - Philippe Ombredanne
+- Philipp Gillé
 - Phillip Alday
 - Pranesh Prakash
 - Prat
@@ -338,24 +376,35 @@
 - Puneeth Chaganti
 - Quinn
 - R. N. West
+- Raffaele Mancuso
 - Ralf Stephan
 - Raniere Silva
+- Raymond Berger
 - Raymond Ehlers
 - Recai Oktaş
+- Repetitive
+- Reuben Thomas
+- Robert Szarka
+- Robertas
 - Rowan Rodrik van der Molen
 - Roland Hieber
 - Roman Beránek
 - Ruqi
 - RyanGlScott
+- Ryan Gibb
 - S.P.H
+- Sai Asish Y
 - Salim B
 - Sam S. Almahri
 - Sam May
+- Samuel Huang
 - Samuel Tardieu
 - Saumel Lemmenmeier
 - Santiago Zarate
 - Sascha Wilde
 - Scott Morrison
+- Scott Talbert
+- Sean Soon
 - Sebastian Talmon
 - Sebbones
 - Sen-wen Deng
@@ -367,6 +416,7 @@
 - Shim Myeongseob
 - Shin Sang-jae
 - Sidarth Kapur
+- Sidney Mau
 - Sidharth Kapur
 - Simon Hengel
 - Simon Schuster
@@ -398,6 +448,7 @@
 - Timm Albers
 - Timothy Humphries
 - Tiziano Müller
+- Tobias Deiminger
 - Todd Sifleet
 - Tomas Dahlqvist
 - TomBen
@@ -421,23 +472,31 @@
 - Vladimir Alexiev
 - Waldir Pimenta
 - Wandmalfarbe
+- Wei-Lun Li
 - Wentao Han
 - Wikiwide
 - William Lupton
 - William Rusnack
 - Winnie Hellmann
+- Wleeaf
 - Wout Gevaert
+- Wrong-Code
 - Xavier Olive
+- Xingyu Zhong
 - Yan Pashkovsky
+- Yann Trividic
 - Yehuda Katz
 - YI
 - Yoan Blanc
+- You Jiangbin
 - Yuchen Pei
+- Yusuf Efe
 - Zihang Chen
 - 3w36zj6
 - arcnmx
 - a-vrma
 - andrebauer
+- benniekiss
 - black-desk
 - blmage
 - bucklereed
@@ -451,26 +510,34 @@
 - dbecher-ito
 - ebiim
 - ech0
+- enieuwy
 - etclub
 - favonia
+- gemmaro
 - guqicun
+- har7an
 - harabat
 - hseg
 - infinity0x
 - jeongminkim-islab
 - josch
+- k6G52m4Dz75W
 - kaizshang91
 - lawcho
 - lifeunleaded
+- luginf
 - lux-lth
 - luz paz
 - lwolfsonkin
+- marwan2585
+- massifrg
 - mbracke
 - mbrackeantidot
 - mh4ckt3mh4ckt1c4s
 - mjfs
 - mt_caret
 - nbehrnd
+- nibras shami
 - niszet
 - nkalvi
 - nuew
@@ -483,6 +550,8 @@
 - priiduonu
 - qerub
 - quasicomputational
+- rca-umb
+- reptee
 - ricnorr
 - robabla
 - roblabla
@@ -500,9 +569,13 @@
 - thsutton
 - thron7
 - timo-a
+- tyler000000
 - vijayphoenix
 - vkraven
 - wgevaert
 - wiefling
 - willj-dev
 - wuffi
+- wzy
+- zenor0
+- λx.x

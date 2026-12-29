@@ -16,6 +16,7 @@ module Tests.Helpers ( test
                      , TestResult(..)
                      , setupEnvironment
                      , showDiff
+                     , nativeDiff
                      , testGolden
                      , (=?>)
                      , purely
@@ -26,7 +27,6 @@ module Tests.Helpers ( test
 
 import System.FilePath
 import Data.Algorithm.Diff
-import qualified Data.Map as M
 import qualified Text.Pandoc.UTF8 as UTF8
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
@@ -132,6 +132,19 @@ vividize (Both s _) = "  " ++ s
 vividize (First s)  = "- " ++ s
 vividize (Second s) = "+ " ++ s
 
+nativeDiff :: FilePath -> Pandoc -> Pandoc -> IO (Maybe String)
+nativeDiff normPath expectedNative actualNative
+  | expectedNative == actualNative = return Nothing
+  | otherwise = Just <$> do
+      expected <- T.unpack <$> runIOorExplode (writeNative def expectedNative)
+      actual <- T.unpack <$> runIOorExplode (writeNative def actualNative)
+      let dash = replicate 72 '-'
+      let diff = getDiff (lines actual) (lines expected)
+      return $ '\n' : dash ++
+               "\n--- " ++ normPath ++
+               "\n+++ " ++ "test" ++ "\n" ++
+               showDiff (1,1) diff ++ dash
+
 purely :: (b -> PandocPure a) -> b -> a
 purely f = either (error . show) id . runPure . f
 
@@ -146,8 +159,8 @@ instance ToString Pandoc where
   toString d = unpack $
      purely (writeNative def{ writerTemplate = s }) $ toPandoc d
    where s = case d of
-                  (Pandoc (Meta m) _)
-                    | M.null m  -> Nothing
+                  (Pandoc m _)
+                    | isNullMeta m -> Nothing
                     | otherwise -> Just mempty -- need this to get meta output
 
 instance ToString Blocks where

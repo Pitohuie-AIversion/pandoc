@@ -17,6 +17,7 @@ module Text.Pandoc.Writers.Docx.Types
   , ListMarker (..)
   , listMarkerToId
   , pStyleM
+  , tblStyleM
   , isStyle
   , setFirstPara
   , withParaProp
@@ -27,12 +28,13 @@ import Control.Applicative ((<|>))
 import Control.Monad.Reader
 import Control.Monad.State.Strict
 import Data.Text (Text)
+import Skylighting (TokenType)
 import Text.Pandoc.Class.PandocMonad (PandocMonad)
 import Text.Pandoc.Definition
 import Text.Pandoc.MIME (MimeType)
 import Text.Pandoc.Writers.Docx.StyleMap
 import Text.Pandoc.Writers.OOXML
-import Text.Pandoc.XML.Light as XML
+import Text.Pandoc.XML.Tree as XML
 import qualified Data.ByteString as B
 import qualified Data.Map as M
 import qualified Data.Set as Set
@@ -67,14 +69,14 @@ listMarkerToId (NumberMarker sty delim n) = T.pack $
 
 
 data EnvProps = EnvProps{ styleElement  :: Maybe Element
-                        , otherElements :: [Element]
-                        }
+                        , otherElements :: Set.Set Element
+                        } deriving (Show)
 
 instance Semigroup EnvProps where
-  EnvProps s es <> EnvProps s' es' = EnvProps (s <|> s') (es ++ es')
+  EnvProps s es <> EnvProps s' es' = EnvProps (s <|> s') (es <> es')
 
 instance Monoid EnvProps where
-  mempty = EnvProps Nothing []
+  mempty = EnvProps Nothing mempty
   mappend = (<>)
 
 data WriterEnv = WriterEnv
@@ -87,8 +89,9 @@ data WriterEnv = WriterEnv
   , envInNote         :: Bool
   , envChangesAuthor  :: Text
   , envChangesDate    :: Text
-  , envPrintWidth     :: Integer
-  , envLang           :: Maybe Text
+  , envPrintWidth     :: Integer  -- in points
+  , envCellWidth      :: Maybe Integer  -- in points, if in a fixed-width cell
+  , envLang          :: Maybe Text
   , envSectPr         :: Maybe Element
   }
 
@@ -104,6 +107,7 @@ defaultWriterEnv = WriterEnv
   , envChangesAuthor  = "unknown"
   , envChangesDate    = "1969-12-31T19:00:00Z"
   , envPrintWidth     = 1
+  , envCellWidth      = Nothing
   , envLang           = Nothing
   , envSectPr         = Nothing
   }
@@ -112,6 +116,7 @@ defaultWriterEnv = WriterEnv
 data WriterState = WriterState{
          stFootnotes      :: [Element]
        , stComments       :: [([(Text, Text)], [Inline])]
+       , stCommentClosed  :: M.Map Text Bool -- ^ map from ids to closed status
        , stSectionIds     :: Set.Set Text
        , stExternalLinks  :: M.Map Text Text
        , stImages         :: M.Map FilePath (String, String, Maybe MimeType, B.ByteString)
@@ -120,7 +125,11 @@ data WriterState = WriterState{
        , stInsId          :: Int
        , stDelId          :: Int
        , stStyleMaps      :: StyleMaps
+       , stTokTypesMap    :: M.Map TokenType Element
+         -- ^ cached rStyle element for each highlighting token type;
+         --   computed once from stStyleMaps at the start of writing
        , stFirstPara      :: Bool
+       , stFirstSectionHeader :: Bool  -- ^ True until first section header is processed
        , stNumIdUsed      :: Bool  -- ^ True if the current numId (envListNumId) has been used.
                                    --   Should only be used once, for the first paragraph.
        , stInTable        :: Bool
@@ -137,6 +146,7 @@ defaultWriterState :: WriterState
 defaultWriterState = WriterState{
         stFootnotes      = defaultFootnotes
       , stComments       = []
+      , stCommentClosed  = mempty
       , stSectionIds     = Set.empty
       , stExternalLinks  = M.empty
       , stImages         = M.empty
@@ -144,8 +154,10 @@ defaultWriterState = WriterState{
       , stExampleId      = Nothing
       , stInsId          = 1
       , stDelId          = 1
-      , stStyleMaps      = StyleMaps M.empty M.empty
+      , stStyleMaps      = StyleMaps M.empty M.empty M.empty
+      , stTokTypesMap    = M.empty
       , stFirstPara      = False
+      , stFirstSectionHeader = True
       , stNumIdUsed      = False
       , stInTable        = False
       , stInList         = False
@@ -187,12 +199,20 @@ pStyleM styleName = do
 withParaProp :: PandocMonad m => Element -> WS m a -> WS m a
 withParaProp d p =
   local (\env -> env {envParaProperties = ep <> envParaProperties env}) p
-  where ep = if isStyle d then EnvProps (Just d) [] else EnvProps Nothing [d]
+  where ep = if isStyle d
+                then EnvProps (Just d) mempty
+                else EnvProps Nothing (Set.singleton d)
 
 withParaPropM :: PandocMonad m => WS m Element -> WS m a -> WS m a
 withParaPropM md p = do
   d <- md
   withParaProp d p
+
+tblStyleM :: (PandocMonad m) => TableStyleName -> WS m XML.Element
+tblStyleM styleName = do
+  tStyleMap <- gets (smTableStyle . stStyleMaps)
+  let sty' = getStyleIdFromName styleName tStyleMap
+  return $ mknode "w:tblStyle" [("w:val", fromStyleId sty')] ()
 
 isStyle :: Element -> Bool
 isStyle e = isElem [] "w" "rStyle" e ||

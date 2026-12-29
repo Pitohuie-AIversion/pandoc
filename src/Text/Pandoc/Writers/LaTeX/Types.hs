@@ -2,6 +2,7 @@ module Text.Pandoc.Writers.LaTeX.Types
   ( LW
   , WriterState (..)
   , startingState
+  , PdfStandard (..)
   ) where
 
 import Control.Monad.State.Strict (StateT)
@@ -28,7 +29,8 @@ data WriterState =
   , stInItem        :: Bool          -- ^ true if in \item[..]
   , stInFigure      :: Bool          -- ^ true if in figure environment
   , stInCite        :: Bool          -- ^ true if in a Cite
-  , stNotes         :: [Doc Text]    -- ^ notes in a minipage
+  , stNotes         :: [(Int, Doc Text)] -- ^ deferred notes (id, text)
+  , stDeferredNoteNum :: Int         -- ^ number of deferred notes so far
   , stOLLevel       :: Int           -- ^ level of ordered list nesting
   , stOptions       :: WriterOptions -- ^ writer options, so they don't have to
                                      --   be parameter
@@ -46,7 +48,6 @@ data WriterState =
   , stHighlighting  :: Bool          -- ^ true if document has highlighted code
   , stIncremental   :: Bool          -- ^ true if beamer lists should be
   , stZwnj          :: Bool          -- ^ true if document has a ZWNJ character
-  , stInternalLinks :: [Text]        -- ^ list of internal link targets
   , stBeamer        :: Bool          -- ^ produce beamer
   , stEmptyLine     :: Bool          -- ^ true if no content on line
   , stHasCslRefs    :: Bool          -- ^ has a Div with class refs
@@ -54,6 +55,14 @@ data WriterState =
   , stLang          :: Maybe Lang    -- ^ lang specified in metadata
   , stInSoulCommand :: Bool          -- ^ in a soul command like ul
   , stCancel        :: Bool          -- ^ true if document uses \cancel
+  , stInCaption     :: Bool          -- ^ true if in a caption
+  }
+
+-- | PDF standard settings for DocumentMetadata
+data PdfStandard = PdfStandard
+  { pdfStandards :: [Text]     -- ^ list of standards (e.g., ["a-2b", "ua-1"])
+  , pdfVersion   :: Maybe Text -- ^ PDF version (e.g., "1.7", "2.0")
+  , pdfTagging   :: Bool       -- ^ whether tagging is required
   }
 
 startingState :: WriterOptions -> WriterState
@@ -68,6 +77,7 @@ startingState options =
   , stInFigure = False
   , stInCite = False
   , stNotes = []
+  , stDeferredNoteNum = 0
   , stOLLevel = 1
   , stOptions = options
   , stVerbInNote = False
@@ -87,7 +97,6 @@ startingState options =
   , stHighlighting = False
   , stIncremental = writerIncremental options
   , stZwnj = False
-  , stInternalLinks = []
   , stBeamer = False
   , stEmptyLine = True
   , stHasCslRefs = False
@@ -95,4 +104,5 @@ startingState options =
   , stLang = Nothing
   , stInSoulCommand = False
   , stCancel = False
+  , stInCaption = False
   }

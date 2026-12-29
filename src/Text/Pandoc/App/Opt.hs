@@ -1,6 +1,5 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE OverloadedStrings   #-}
-{-# LANGUAGE CPP                 #-}
 {-# LANGUAGE DeriveGeneric       #-}
 {-# LANGUAGE PatternSynonyms     #-}
 {-# LANGUAGE TemplateHaskell     #-}
@@ -20,18 +19,24 @@ Options for pandoc when used as an app.
 module Text.Pandoc.App.Opt (
             Opt(..)
           , OptInfo(..)
+          , CompletionShell(..)
           , LineEnding (..)
           , IpynbOutput (..)
           , DefaultsState (..)
           , defaultOpts
           , applyDefaults
           , fullDefaultsPath
+          , CompletionKind(..)
+          , OptionSpec(..)
+          , toOptDescr
+          , option
           ) where
-import Control.Monad.Except (throwError)
-import Control.Monad.Trans (MonadIO, liftIO)
+import System.Console.GetOpt (OptDescr (..), ArgDescr (..))
+import Control.Monad.Except (ExceptT, throwError)
+import Control.Monad.Trans (MonadIO, liftIO, lift)
 import Control.Monad ((>=>), foldM)
 import Control.Monad.State.Strict (StateT, modify, gets)
-import System.FilePath ( addExtension, (</>), takeExtension, takeDirectory )
+import System.FilePath ( (<.>), (</>), takeDirectory )
 import System.Directory ( canonicalizePath )
 import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
@@ -40,19 +45,20 @@ import Text.Pandoc.Filter (Filter (..))
 import Text.Pandoc.Logging (Verbosity (WARNING), LogMessage(..))
 import Text.Pandoc.Options (TopLevelDivision (TopLevelDefault),
                             TrackChanges (AcceptChanges),
-                            WrapOption (WrapAuto), HTMLMathMethod (PlainMath),
+                            WrapOption (WrapAuto), MathMethod (MathML),
                             ReferenceLocation (EndOfDocument),
                             CaptionPosition (..),
                             ObfuscationMethod (NoObfuscation),
                             CiteMethod (Citeproc),
                             pattern DefaultHighlightingString)
 import Text.Pandoc.Class (readFileStrict, fileExists, setVerbosity, report,
-                          PandocMonad(lookupEnv), getUserDataDir)
+                          PandocMonad(lookupEnv), getUserDataDir,
+                          getPandocDataDirs)
 import Text.Pandoc.Error (PandocError (PandocParseError, PandocSomeError))
 import Data.Containers.ListUtils (nubOrd)
 import Text.Pandoc.Data (defaultUserDataDir)
 import qualified Text.Pandoc.Parsing as P
-import Text.Pandoc.Readers.Metadata (yamlMap)
+import Text.Pandoc.Readers.Metadata (yamlMap, OrderedYaml(..), orderedYamlMap)
 import Text.Pandoc.Class.PandocPure
 import Text.DocTemplates (Context(..))
 import Data.Text (Text, unpack)
@@ -60,12 +66,17 @@ import Data.Default (def)
 import qualified Data.Text as T
 import qualified Data.Map as M
 import qualified Data.ByteString.Char8 as B8
-import Text.Pandoc.Definition (Meta(..), MetaValue(..))
-import Data.Aeson (defaultOptions, Options(..), Result(..),
-                   genericToJSON, fromJSON, camelTo2)
+import Text.Pandoc.Definition (Meta(..), MetaFields, MetaValue(..))
 import Data.Aeson.TH (deriveJSON)
 import Control.Applicative ((<|>))
-import Data.Yaml
+import Data.Aeson
+import Data.Aeson.Types
+import qualified Data.Aeson.Key as K
+import qualified Data.List as L
+import qualified Data.List.NonEmpty as NE
+import qualified Yamlet as Y
+import qualified Yamlet.Syntax as YS
+import Yamlet.Aeson
 
 -- | The type of line-endings to be used when writing plain-text.
 data LineEnding = LF | CRLF | Native deriving (Show, Generic)
@@ -85,9 +96,58 @@ data IpynbOutput =
 $(deriveJSON
    defaultOptions{ fieldLabelModifier = map toLower . drop 11 } ''IpynbOutput)
 
+-- | The shell for which a completion script is requested.
+data CompletionShell = Bash | Zsh | Fish
+  deriving (Show, Generic)
+
+-- | What kind of value an option expects, and hence how it should be
+-- completed in zsh/fish/bash.
+data CompletionKind
+  = OptFlag          -- ^ a boolean flag, no value
+  | InputFormats     -- ^ an input (reader) format
+  | OutputFormats    -- ^ an output (writer) format
+  | HighlightStyles  -- ^ a highlighting style
+  | MathMethods      -- ^ an html math method
+  | DataFiles        -- ^ a pandoc data file
+  | Engines          -- ^ a PDF engine program
+  | Files            -- ^ a file path
+  | Fixed [String]   -- ^ one of a fixed set of values
+  deriving (Show)
+
+-- | The single source of truth for a command-line option: its short and
+-- long names, its argument parser, and the metadata needed to generate
+-- shell completions.  Everything else (option parsing, usage messages,
+-- and completion scripts) is derived from this one structure, so an
+-- option is declared in exactly one place.
+data OptionSpec = OptionSpec
+  { optShorts     :: [Char]
+  , optLongs      :: [String]
+  , optArgument   :: ArgDescr (Opt -> ExceptT OptInfo IO Opt)
+  , optCompletion :: CompletionKind
+  , optCompDesc   :: Text
+  }
+
+-- | Convert an 'OptionSpec' into the 'OptDescr' that GetOpt consumes.
+-- The GetOpt usage description is left empty (the help text is
+-- documented in the manual, not the --help summary).
+toOptDescr :: OptionSpec -> OptDescr (Opt -> ExceptT OptInfo IO Opt)
+toOptDescr (OptionSpec shorts longs arg _ _) =
+  Option shorts longs arg ""
+
+-- | Smart constructor for an 'OptionSpec'.  The completion kind and
+-- description are supplied alongside the rest of the option, so the
+-- single declaration fully describes both parsing and completion.
+option :: [Char]
+       -> [String]
+       -> ArgDescr (Opt -> ExceptT OptInfo IO Opt)
+       -> CompletionKind
+       -> Text
+       -> OptionSpec
+option = OptionSpec
+
 -- | Option parser results requesting informational output.
 data OptInfo =
-     BashCompletion
+     Completion CompletionShell
    | ListInputFormats
    | ListOutputFormats
    | ListExtensions (Maybe Text)
@@ -129,7 +189,7 @@ data Opt = Opt
     , optSyntaxDefinitions     :: [FilePath]  -- ^ xml syntax defs to load
     , optSyntaxHighlighting    :: Text -- ^ Syntax highlighting method for code
     , optTopLevelDivision      :: TopLevelDivision -- ^ Type of the top-level divisions
-    , optHTMLMathMethod        :: HTMLMathMethod -- ^ Method to print HTML math
+    , optMathMethod            :: MathMethod -- ^ Method to print HTML math
     , optAbbreviations         :: Maybe FilePath -- ^ Path to abbrevs file
     , optReferenceDoc          :: Maybe FilePath -- ^ Path of reference doc
     , optSplitLevel            :: Int     -- ^ Header level at which to split documents in epub and chunkedhtml
@@ -184,6 +244,7 @@ data Opt = Opt
     , optBibliography          :: [FilePath]  -- ^ Bibliography files
     , optCitationAbbreviations :: Maybe FilePath -- ^ Citation abbreviations
     , optSandbox               :: Bool
+    , optTypstInputs           :: [(Text, Text)] -- ^ List of parameter values for typst
     } deriving (Generic, Show)
 
 instance FromJSON Opt where
@@ -215,7 +276,8 @@ instance FromJSON Opt where
        <*> o .:? "syntax-definitions" .!= optSyntaxDefinitions defaultOpts
        <*> o .:? "syntax-highlighting" .!= optSyntaxHighlighting defaultOpts
        <*> o .:? "top-level-division" .!= optTopLevelDivision defaultOpts
-       <*> o .:? "html-math-method" .!= optHTMLMathMethod defaultOpts
+       <*> ((o .: "math-method") <|> (o .: "html-math-method") <|>
+              pure (optMathMethod defaultOpts))
        <*> o .:? "abbreviations"
        <*> o .:? "reference-doc"
        <*> ((o .:? "split-level") <|> (o .:? "epub-chapter-level"))
@@ -271,6 +333,7 @@ instance FromJSON Opt where
        <*> o .:? "bibliography" .!= optBibliography defaultOpts
        <*> o .:? "citation-abbreviations"
        <*> o .:? "sandbox" .!= optSandbox defaultOpts
+       <*> o .:? "typst-inputs" .!= optTypstInputs defaultOpts
 
 instance ToJSON Opt where
  toJSON = genericToJSON defaultOptions{
@@ -293,20 +356,61 @@ data DefaultsState = DefaultsState
 
 instance (PandocMonad m, MonadIO m)
       => FromJSON (Opt -> StateT DefaultsState m Opt) where
-  parseJSON (Object o) =
+  parseJSON (Object o) = ($ id) <$> parseDefaultsObject doOpt' o
+  parseJSON _ = fail "Expected a mapping"
+
+-- | The options of a YAML defaults file, except @metadata@, which
+-- 'YamlDefaults' reads separately.
+newtype DefaultsWithoutMetadata m =
+  DefaultsWithoutMetadata ((Opt -> Opt) -> Opt -> StateT DefaultsState m Opt)
+
+instance (PandocMonad m, MonadIO m)
+      => FromJSON (DefaultsWithoutMetadata m) where
+  parseJSON (Object o) = DefaultsWithoutMetadata <$> parseDefaultsObject opt o
+    where opt (k, v) | k == "metadata" = return id
+                     | otherwise       = doOpt' (k, v)
+  parseJSON _ = fail "Expected a mapping"
+
+-- | A YAML defaults file. Its @metadata@ is read with 'OrderedYaml', so
+-- that the order of the fields is preserved; aeson's 'Object' does not
+-- record the order of its keys.  The other options are read with their
+-- 'FromJSON' instances.
+data YamlDefaults m = YamlDefaults (DefaultsWithoutMetadata m) (Maybe OrderedYaml)
+
+instance (PandocMonad m, MonadIO m) => Y.FromYaml (YamlDefaults m) where
+  parseYaml n =
+    YamlDefaults <$> ((\(ViaAeson d) -> d) <$> Y.parseYaml n)
+                 <*> Y.parseNode metadataField n
+   where
+    metadataField node = case node of
+      YS.Node{YS.content = YS.MappingContent _ kvs}
+        | (v:_) <- [v | (k, v) <- kvs, isMetadataKey k] ->
+            Just <$> Y.parseNode Y.parseYaml v
+      _ -> pure Nothing
+    isMetadataKey k = case k of
+      YS.Node{YS.content = YS.ScalarContent _ "metadata"} -> True
+      _ -> False
+
+-- | Parse the options of a defaults file with the given function for each
+-- option. The result takes a function to apply after the options of the
+-- file (before variables are resolved).
+parseDefaultsObject :: (PandocMonad m, MonadIO m)
+                    => ((Text, Value) -> Parser (Opt -> Opt))
+                    -> Object
+                    -> Parser ((Opt -> Opt) -> Opt -> StateT DefaultsState m Opt)
+parseDefaultsObject doOption o =
     case fromJSON (Object o) of
       Error err' -> fail err'
       Success (opts :: M.Map Text Value) -> do
         dataDir <- case M.lookup "data-dir" opts of
           Nothing -> return Nothing
-          Just v -> Just . unpack <$> parseJSON v
-        f <- parseOptions (M.toList opts)
+          Just v -> Just . unpack <$> parseJSON v <?> Key "data-dir"
+        f <- parseOptionsWith doOption (M.toList opts)
         case M.lookup "defaults" opts of
           Just v -> do
-            g <- parseDefaults v dataDir
-            return  $ g >=> f >=> resolveVarsInOpt
-          Nothing -> return $ f >=> resolveVarsInOpt
-  parseJSON _ = fail "Expected a mapping"
+            g <- parseDefaults v dataDir <?> Key "defaults"
+            return $ \extra -> g >=> f >=> return . extra >=> resolveVarsInOpt
+          Nothing -> return $ \extra -> f >=> return . extra >=> resolveVarsInOpt
 
 resolveVarsInOpt :: forall m. (PandocMonad m, MonadIO m)
                  => Opt -> StateT DefaultsState m Opt
@@ -395,39 +499,49 @@ resolveVarsInOpt
                 }
 
  where
-  resolveVars :: FilePath -> StateT DefaultsState m FilePath
-  resolveVars [] = return []
-  resolveVars ('$':'{':xs) =
+  resolveVars = expandVars (optDataDir opt)
+  resolveVarsInFilter (JSONFilter fp) =
+    JSONFilter <$> resolveVars fp
+  resolveVarsInFilter (LuaFilter fp) =
+    LuaFilter <$> resolveVars fp
+  resolveVarsInFilter CiteprocFilter = return CiteprocFilter
+
+
+expandVars :: (PandocMonad m, MonadIO m)
+           => Maybe FilePath
+           -> FilePath
+           -> StateT DefaultsState m FilePath
+expandVars _ [] = return []
+expandVars mbDataDir ('$':'{':xs) =
     let (ys, zs) = break (=='}') xs
      in if null zs
            then return $ '$':'{':xs
            else do
-             val <- lookupEnv' ys
-             (val ++) <$> resolveVars (drop 1 zs)
-  resolveVars (c:cs) = (c:) <$> resolveVars cs
-  lookupEnv' :: String -> StateT DefaultsState m String
-  lookupEnv' "." = do
+             val <- expandEnv mbDataDir ys
+             (val ++) <$> expandVars mbDataDir (drop 1 zs)
+expandVars mbDataDir (c:cs) = (c:) <$> expandVars mbDataDir cs
+
+expandEnv :: (PandocMonad m, MonadIO m)
+          => Maybe FilePath
+          -> String
+          -> StateT DefaultsState m String
+expandEnv _ "." = do
     mbCurDefaults <- gets curDefaults
     maybe (return "")
           (fmap takeDirectory . liftIO . canonicalizePath)
           mbCurDefaults
-  lookupEnv' "USERDATA" = do
-    mbodatadir <- mapM resolveVars oDataDir
-    mbdatadir  <- getUserDataDir
+expandEnv mbDataDir "USERDATA" = do
+    mbodatadir <- mapM (expandVars mbDataDir) mbDataDir
+    mbdatadir'  <- getUserDataDir
     defdatadir <- liftIO defaultUserDataDir
-    return $ fromMaybe defdatadir (mbodatadir <|> mbdatadir)
-  lookupEnv' v = do
+    return $ fromMaybe defdatadir (mbodatadir <|> mbdatadir')
+expandEnv _ v = do
     mbval <- fmap T.unpack <$> lookupEnv (T.pack v)
     case mbval of
       Nothing -> do
         report $ EnvironmentVariableUndefined (T.pack v)
         return mempty
       Just x  -> return x
-  resolveVarsInFilter (JSONFilter fp) =
-    JSONFilter <$> resolveVars fp
-  resolveVarsInFilter (LuaFilter fp) =
-    LuaFilter <$> resolveVars fp
-  resolveVarsInFilter CiteprocFilter = return CiteprocFilter
 
 
 
@@ -438,8 +552,9 @@ parseDefaults :: (PandocMonad m, MonadIO m)
 parseDefaults n dataDir = parseDefsNames n >>= \ds -> return $ \o -> do
   -- get parent defaults:
   defsParent <- gets $ fromMaybe "" . curDefaults
+  expandedDataDir <- mapM (expandVars dataDir) dataDir
   -- get child defaults:
-  defsChildren <- mapM (fullDefaultsPath dataDir) ds
+  defsChildren <- mapM (\d -> expandVars expandedDataDir d >>= lift . fullDefaultsPath expandedDataDir) ds
   -- expand parent in defaults inheritance graph by children:
   defsGraph <- gets inheritanceGraph
   let defsGraphExp = expand defsGraph defsChildren defsParent
@@ -454,11 +569,12 @@ parseDefaults n dataDir = parseDefsNames n >>= \ds -> return $ \o -> do
   where parseDefsNames x = (parseJSON x >>= \xs -> return $ map unpack xs)
                        <|> (parseJSON x >>= \x' -> return [unpack x'])
 
-parseOptions :: Monad m
-             => [(Text, Value)]
-             -> Parser (Opt -> StateT DefaultsState m Opt)
-parseOptions ns = do
-  f <- chain doOpt' ns
+parseOptionsWith :: Monad m
+                 => ((Text, Value) -> Parser (Opt -> Opt))
+                 -> [(Text, Value)]
+                 -> Parser (Opt -> StateT DefaultsState m Opt)
+parseOptionsWith doOption ns = do
+  f <- chain doOption ns
   return $ return . f
 
 chain :: Monad m => (a -> m (b -> b)) -> [a] -> m (b -> b)
@@ -472,7 +588,7 @@ doOpt' (k,v) = do
     _ -> doOpt (k,v)
 
 doOpt :: (Text, Value) -> Parser (Opt -> Opt)
-doOpt (k,v) = do
+doOpt (k,v) = (<?> Key (K.fromText k)) $ do
   case k of
     "tab-stop" ->
       parseJSON v >>= \x -> return (\o -> o{ optTabStop = x })
@@ -574,8 +690,10 @@ doOpt (k,v) = do
       parseJSON v >>= \x -> return (\o -> o{ optSyntaxHighlighting = x })
     "top-level-division" ->
       parseJSON v >>= \x -> return (\o -> o{ optTopLevelDivision = x })
+    "math-method" ->
+      parseJSON v >>= \x -> return (\o -> o{ optMathMethod = x })
     "html-math-method" ->
-      parseJSON v >>= \x -> return (\o -> o{ optHTMLMathMethod = x })
+      parseJSON v >>= \x -> return (\o -> o{ optMathMethod = x })
     "abbreviations" ->
       parseJSON v >>= \x ->
              return (\o -> o{ optAbbreviations = unpack <$> x })
@@ -782,7 +900,7 @@ defaultOpts = Opt
     , optSyntaxDefinitions     = []
     , optSyntaxHighlighting    = DefaultHighlightingString
     , optTopLevelDivision      = TopLevelDefault
-    , optHTMLMathMethod        = PlainMath
+    , optMathMethod            = MathML
     , optAbbreviations         = Nothing
     , optReferenceDoc          = Nothing
     , optSplitLevel            = 1
@@ -837,17 +955,31 @@ defaultOpts = Opt
     , optBibliography          = []
     , optCitationAbbreviations = Nothing
     , optSandbox               = False
+    , optTypstInputs           = []
     }
 
 yamlToMeta :: Value -> Parser Meta
 yamlToMeta (Object o) =
-  either (fail . show) return $ runEverything (yamlMap pMetaString o)
- where
-  pMetaString = pure . MetaString <$> P.manyChar P.anyChar
-  runEverything p =
-      runPure (P.readWithM p (def :: P.ParserState) ("" :: Text))
-      >>= fmap (Meta . flip P.runF def)
+  either (fail . show) return $ runMetaParser (yamlMap pMetaString o)
 yamlToMeta _ = return mempty
+
+-- | Convert the @metadata@ of a YAML defaults file, keeping the order
+-- of its fields.
+orderedYamlToMeta :: OrderedYaml -> Either PandocError Meta
+orderedYamlToMeta (OYMapping kvs) = runMetaParser (orderedYamlMap pMetaString kvs)
+orderedYamlToMeta _ = Right mempty
+
+-- | In defaults files, metadata values are strings, not Markdown.
+pMetaString :: P.ParsecT P.Sources P.ParserState PandocPure
+                 (P.Future P.ParserState MetaValue)
+pMetaString = pure . MetaString <$> P.manyChar P.anyChar
+
+runMetaParser :: P.ParsecT P.Sources P.ParserState PandocPure
+                   (P.Future P.ParserState (MetaFields MetaValue))
+              -> Either PandocError Meta
+runMetaParser p =
+    runPure (P.readWithM p (def :: P.ParserState) ("" :: Text))
+    >>= fmap (Meta . flip P.runF def)
 
 -- | Apply defaults from --defaults file.
 applyDefaults :: (PandocMonad m, MonadIO m)
@@ -858,30 +990,34 @@ applyDefaults opt file = do
   setVerbosity $ optVerbosity opt
   modify $ \defsState -> defsState{ curDefaults = Just file }
   inp <- readFileStrict file
-  case decodeEither' (B8.unlines . takeWhile (/= "...") . B8.lines $ inp) of
-      Right f -> f opt
-      Left err'  -> throwError $
-         PandocParseError
-             $ T.pack $ Data.Yaml.prettyPrintParseException err'
+  -- A JSON defaults file is also valid YAML (1.2), so both go through
+  -- yamlet, which also lets us keep the order of metadata fields.
+  case Y.decode (B8.unlines . takeWhile (/= "...") . B8.lines $ inp) of
+      Right (YamlDefaults (DefaultsWithoutMetadata f) mbMeta) -> do
+        meta <- either throwError return $
+                  maybe (Right mempty) orderedYamlToMeta mbMeta
+        f (\o -> o{ optMetadata = optMetadata o <> meta }) opt
+      Left errs  -> throwError $ PandocParseError $ T.pack $
+             "Error parsing " <> file <> ":\n" <>
+             L.intercalate "\n" (map (Y.prettyError file) (NE.toList errs))
 
 fullDefaultsPath :: (PandocMonad m, MonadIO m)
                  => Maybe FilePath
                  -> FilePath
                  -> m FilePath
 fullDefaultsPath dataDir file = do
-  let fp = if null (takeExtension file)
-              then addExtension file "yaml"
-              else file
   defaultDataDir <- liftIO defaultUserDataDir
-  let defaultFp = fromMaybe defaultDataDir dataDir </> "defaults" </> fp
-  fpExists <- fileExists fp
-  if fpExists
-     then return fp
-     else do
-       defaultFpExists <- fileExists defaultFp
-       if defaultFpExists
-          then return defaultFp
-          else return fp
+  pandocDataDirs <- getPandocDataDirs
+  let ddirs = map (</> "defaults") $ filter (not . null) $
+                fromMaybe defaultDataDir dataDir : pandocDataDirs
+  let findFile [] = return file
+      findFile (fp:fps) = do
+        fpExists <- fileExists fp
+        if fpExists
+           then return fp
+           else findFile fps
+  findFile $ [file, file <.> "yaml"] ++
+             concatMap (\ddir -> [ddir </> file, ddir </> file <.> "yaml"]) ddirs
 
 -- | In a list of lists, append another list in front of every list which
 -- starts with specific element.

@@ -26,7 +26,8 @@ import qualified Data.Text as T
 import qualified Data.Set as Set
 import Data.Char (isSpace, isAscii, isHexDigit, chr)
 import Safe (readMay)
-import Network.URI (URI (uriScheme), parseURI, escapeURIString)
+import Network.URI (URI (uriScheme), parseURI, escapeURIString,
+                    unEscapeString)
 import qualified Data.Attoparsec.Text as A
 import Data.Text.Encoding (encodeUtf8)
 import Control.Applicative (many, (<|>))
@@ -92,7 +93,7 @@ schemes = Set.fromList
   , "xmlrpc.beep", "xmlrpc.beeps", "xmpp", "xri", "ymsgr", "z39.50", "z39.50r"
   , "z39.50s"
   -- Unofficial schemes
-  , "doi", "gemini", "isbn", "javascript", "pmid"
+  , "doi", "gemini", "isbn", "javascript", "nano", "pmid"
   ]
 
 -- | Check if the string is a valid URL with a IANA or frequently used but
@@ -110,10 +111,11 @@ isURI t =
       (`Set.member` schemes) . T.toLower . T.filter (/= ':') . T.pack . uriScheme
 
 -- | Converts the path part of a file: URI to a regular path.
+-- Percent-encoding is resolved, so @/foo%20bar@ becomes @/foo bar@.
 -- On windows, @/c:/foo@ should be @c:/foo@.
 -- On linux, @/foo@ should be @/foo@.
 uriPathToPath :: T.Text -> FilePath
-uriPathToPath (T.unpack -> path) =
+uriPathToPath (unEscapeString . T.unpack -> path) =
 #ifdef _WINDOWS
   case path of
     '/':ps -> ps
@@ -126,7 +128,7 @@ pBase64DataURI :: A.Parser (B.ByteString, MimeType)
 pBase64DataURI = base64uri
  where
   base64uri = do
-    A.string "data:"
+    A.asciiCI "data:"  -- the scheme is case-insensitive (RFC 3986)
     mime <- do
       n1 <- restrictedName
       A.char '/'

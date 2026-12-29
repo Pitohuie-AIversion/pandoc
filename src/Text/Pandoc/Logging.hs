@@ -67,6 +67,7 @@ data LogMessage =
   | MacroAlreadyDefined Text SourcePos
   | InlineNotRendered Inline
   | BlockNotRendered Block
+  | NotRendered Text
   | DocxParserWarning Text
   | PowerpointTemplateWarning Text
   | IgnoredIOError Text
@@ -105,12 +106,15 @@ data LogMessage =
   | UnclosedDiv SourcePos SourcePos
   | UnsupportedCodePage Int
   | YamlWarning SourcePos Text
+  | UnsupportedPdfStandard Text
+  | UnclosedComment Text
   deriving (Show, Eq, Data, Ord, Typeable, Generic)
 
 instance ToJSON LogMessage where
   toJSON x = object $
     "verbosity" .= toJSON (messageVerbosity x) :
     "type" .= toJSON (show $ toConstr x) :
+    "pretty" .= toJSON (showLogMessage x) :
     case x of
       SkippedContent s pos ->
            ["contents" .= s,
@@ -178,6 +182,8 @@ instance ToJSON LogMessage where
            ["contents" .= toJSON il]
       BlockNotRendered bl ->
            ["contents" .= toJSON bl]
+      NotRendered t ->
+           ["contents" .= toJSON t]
       DocxParserWarning s ->
            ["contents" .= s]
       PowerpointTemplateWarning s ->
@@ -290,6 +296,10 @@ instance ToJSON LogMessage where
            , "column" .= toJSON (sourceColumn pos)
            , "message" .= msg
            ]
+      UnsupportedPdfStandard s ->
+           ["contents" .= s]
+      UnclosedComment ident ->
+           ["id" .= ident]
 
 showPos :: SourcePos -> Text
 showPos pos = Text.pack $ sn ++ "line " ++
@@ -340,6 +350,8 @@ showLogMessage msg =
          "Not rendering " <> Text.pack (show il)
        BlockNotRendered bl ->
          "Not rendering " <> Text.pack (show bl)
+       NotRendered t ->
+         "Not rendering " <> t
        DocxParserWarning s ->
          "Docx parser warning: " <> s
        PowerpointTemplateWarning s ->
@@ -377,8 +389,7 @@ showLogMessage msg =
        NoTitleElement fallback ->
          "This document format requires a nonempty <title> element.\n" <>
          "Defaulting to '" <> fallback <> "' as the title.\n" <>
-         "To specify a title, use 'title' in metadata or " <>
-         "--metadata title=\"...\"."
+         "To specify a title, use --variable pagetitle=\"...\"."
        NoLangSpecified ->
          "No value for 'lang' was specified in the metadata.\n" <>
          "It is recommended that lang be specified for this format."
@@ -438,6 +449,10 @@ showLogMessage msg =
        UnsupportedCodePage cpg -> "Unsupported code page " <> tshow cpg <>
           ". Text will likely be garbled."
        YamlWarning pos m -> "YAML warning (" <> showPos pos <> "): " <> m
+       UnsupportedPdfStandard s ->
+         "PDF standard '" <> s <> "' is not supported by LaTeX and will be ignored."
+       UnclosedComment ident ->
+         "comment-start with id '" <> ident <> "' has no corresponding comment-end."
 
 messageVerbosity :: LogMessage -> Verbosity
 messageVerbosity msg =
@@ -459,6 +474,7 @@ messageVerbosity msg =
        ParsingUnescaped{}            -> INFO
        InlineNotRendered{}           -> INFO
        BlockNotRendered{}            -> INFO
+       NotRendered{}                 -> INFO
        DocxParserWarning{}           -> WARNING
        PowerpointTemplateWarning{}   -> WARNING
        IgnoredIOError{}              -> WARNING
@@ -497,3 +513,5 @@ messageVerbosity msg =
        UnclosedDiv{}                 -> WARNING
        UnsupportedCodePage{}         -> WARNING
        YamlWarning{}                 -> WARNING
+       UnsupportedPdfStandard{}      -> WARNING
+       UnclosedComment{}             -> WARNING

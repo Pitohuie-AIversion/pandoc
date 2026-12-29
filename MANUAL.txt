@@ -1,7 +1,7 @@
 ---
 title: Pandoc User's Guide
 author: John MacFarlane
-date: 2025-05-28
+date: 2026-12-14
 ---
 
 # Synopsis
@@ -44,7 +44,7 @@ Markdown can be expected to be lossy.
 
 If no *input-files* are specified, input is read from *stdin*.
 Output goes to *stdout* by default. For output to a file,
-use the `-o` option:
+use the `-o`/`--output` option:
 
     pandoc -o output.html input.txt
 
@@ -138,21 +138,20 @@ When using LaTeX, the following packages need to be available
 [`amsfonts`], [`amsmath`], [`lm`], [`unicode-math`],
 [`iftex`], [`listings`] (if the
 `--listings` option is used), [`fancyvrb`], [`longtable`],
-[`booktabs`], [`multirow`] (if the document contains a table with
-cells that cross multiple rows), [`graphicx`] (if the document
+[`caption`], [`booktabs`], [`multirow`] (if the document contains a table
+with cells that cross multiple rows), [`graphicx`] (if the document
 contains images), [`bookmark`], [`xcolor`],
 [`soul`], [`geometry`] (with the `geometry` variable set),
 [`setspace`] (with `linestretch`), and
 [`babel`] (with `lang`).  If `CJKmainfont` is set, [`xeCJK`]
 is needed if `xelatex` is used, else [`luatexja`] is needed if
 `lualatex` is used. [`framed`] is required if code is highlighted in a
-scheme that use a colored background. The use of `xelatex` or
+scheme that uses a colored background. The use of `xelatex` or
 `lualatex` as the PDF engine requires [`fontspec`]. `lualatex`
 uses [`selnolig`] and [`lua-ul`]. `xelatex` uses [`bidi`] (with
 the `dir` variable set).
 If the `mathspec` variable is set, `xelatex` will use [`mathspec`]
-instead of [`unicode-math`].  The [`upquote`] and [`microtype`]
-packages are used if available, and [`csquotes`] will be used
+instead of [`unicode-math`].  The [`csquotes`] package will be used
 for [typography] if the `csquotes` variable or metadata field is
 set to a true value.  The [`natbib`], [`biblatex`], [`bibtex`],
 and [`biber`] packages can optionally be used for [citation
@@ -192,8 +191,10 @@ better line breaks in URLs), and [`footnotehyper`] or
 [`lua-ul`]: https://ctan.org/pkg/lua-ul
 [`luatexja`]: https://ctan.org/pkg/luatexja
 [`longtable`]: https://ctan.org/pkg/longtable
+[`caption`]: https://ctan.org/pkg/caption
 [`mathspec`]: https://ctan.org/pkg/mathspec
 [`microtype`]: https://ctan.org/pkg/microtype
+[`multirow`]: https://ctan.org/pkg/multirow
 [`natbib`]: https://ctan.org/pkg/natbib
 [`parskip`]: https://ctan.org/pkg/parskip
 [`polyglossia`]: https://ctan.org/pkg/polyglossia
@@ -233,6 +234,7 @@ header when requesting a document from a URL:
 :   Specify input format.  *FORMAT* can be:
 
     ::: {#input-formats}
+    - `asciidoc` ([AsciiDoc] markup)
     - `bibtex` ([BibTeX] bibliography)
     - `biblatex` ([BibLaTeX] bibliography)
     - `bits` ([BITS] XML, alias for `jats`)
@@ -243,12 +245,16 @@ header when requesting a document from a URL:
     - `csv` ([CSV] table)
     - `tsv` ([TSV] table)
     - `djot` ([Djot markup])
+    - `doc` ([Word doc], the binary format of Word 97–2003;
+      also Word 6.0/95 and, with less formatting, Word for
+      Windows 1.x/2.0)
     - `docbook` ([DocBook])
     - `docx` ([Word docx])
     - `dokuwiki` ([DokuWiki markup])
     - `endnotexml` ([EndNote XML bibliography])
     - `epub` ([EPUB])
     - `fb2` ([FictionBook2] e-book)
+    - `fodt` (flat [OpenDocument text document][ODT])
     - `gfm` ([GitHub-Flavored Markdown]),
       or the deprecated and less accurate `markdown_github`;
       use [`markdown_github`](#markdown-variants) only
@@ -273,6 +279,7 @@ header when requesting a document from a URL:
     - `opml` ([OPML])
     - `org` ([Emacs Org mode])
     - `pod` (Perl's [Plain Old Documentation])
+    - `pptx` ([PowerPoint])
     - `ris` ([RIS] bibliography)
     - `rtf` ([Rich Text Format])
     - `rst` ([reStructuredText])
@@ -282,6 +289,7 @@ header when requesting a document from a URL:
     - `twiki` ([TWiki markup])
     - `typst` ([typst])
     - `vimwiki` ([Vimwiki])
+    - `xlsx` ([Excel spreadsheet][XLSX])
     - `xml` (XML version of native AST)
     - the path of a custom Lua reader, see [Custom readers and writers] below
     :::
@@ -298,9 +306,15 @@ header when requesting a document from a URL:
 
     ::: {#output-formats}
     - `ansi` (text with [ANSI escape codes], for terminal viewing)
-    - `asciidoc` (modern [AsciiDoc] as interpreted by [AsciiDoctor])
+    - `asciidoc` (modern [AsciiDoc] as interpreted by [Asciidoctor])
     - `asciidoc_legacy` ([AsciiDoc] as interpreted by [`asciidoc-py`]).
     - `asciidoctor` (deprecated synonym for `asciidoc`)
+    - `bbcode` [BBCode]
+    - `bbcode_fluxbb` [BBCode (FluxBB)]
+    - `bbcode_phpbb` [BBCode (phpBB)]
+    - `bbcode_steam` [BBCode (Steam)]
+    - `bbcode_hubzilla` [BBCode (Hubzilla)]
+    - `bbcode_xenforo` [BBCode (xenForo)]
     - `beamer` ([LaTeX beamer][`beamer`] slide show)
     - `bibtex` ([BibTeX] bibliography)
     - `biblatex` ([BibLaTeX] bibliography)
@@ -317,6 +331,7 @@ header when requesting a document from a URL:
     - `epub` or `epub3` ([EPUB] v3 book)
     - `epub2` (EPUB v2)
     - `fb2` ([FictionBook2] e-book)
+    - `fodt` (flat [OpenDocument text document][ODT])
     - `gfm` ([GitHub-Flavored Markdown]),
       or the deprecated and less accurate `markdown_github`;
       use [`markdown_github`](#markdown-variants) only
@@ -354,6 +369,7 @@ header when requesting a document from a URL:
     - `rtf` ([Rich Text Format])
     - `texinfo` ([GNU Texinfo])
     - `textile` ([Textile])
+    - `t2t` ([txt2tags])
     - `slideous` ([Slideous] HTML and JavaScript slide show)
     - `slidy` ([Slidy] HTML and JavaScript slide show)
     - `dzslides` ([DZSlides] HTML5 + JavaScript slide show)
@@ -361,6 +377,7 @@ header when requesting a document from a URL:
     - `s5` ([S5] HTML and JavaScript slide show)
     - `tei` ([TEI Simple])
     - `typst` ([typst])
+    - `vimdoc` ([Vimdoc])
     - `xml` (XML version of native AST)
     - `xwiki` ([XWiki markup])
     - `zimwiki` ([ZimWiki markup])
@@ -396,6 +413,9 @@ header when requesting a document from a URL:
     environment variable).  If that directory does not exist and
     `$HOME/.pandoc` exists, it will be used (for backwards compatibility).
     On Windows the default user data directory is `%APPDATA%\pandoc`.
+    If the `PANDOC_USER_DATA_DIR` environment variable is set, its
+    value is used as the default user data directory instead; if it
+    is set to the empty string, no user data directory is used.
     You can find the default user data directory on your system by
     looking at the output of `pandoc --version`.
     Data files placed in this directory (for example, `reference.odt`,
@@ -404,26 +424,76 @@ header when requesting a document from a URL:
     is not created by pandoc, so you will need to create it yourself
     if you want to make use of it.)
 
+    If the `PANDOC_DATA_DIRS` environment variable is set to a list
+    of directories (separated by `:`, or `;` on Windows), these
+    directories will be searched, in order, for data files not
+    found in the user data directory, before pandoc falls back to
+    its default data files.  This applies to all data files that
+    are looked up in the user data directory, including templates,
+    filters, defaults files, metadata files, and CSL styles. Only
+    absolute paths in `PANDOC_DATA_DIRS` are used.  This makes it
+    possible for a package manager to install, for example, Lua
+    filters into `/some/prefix/share/pandoc/filters` and make them
+    available by adding `/some/prefix/share/pandoc` to
+    `PANDOC_DATA_DIRS`.
+
 `-d` *FILE*, `--defaults=`*FILE*
 
-:   Specify a set of default option settings.  *FILE* is a YAML
+:   Specify a set of default option settings.  *FILE* is a YAML or JSON
     file whose fields correspond to command-line option
     settings.  All options for document conversion, including input
     and output files, can be set using a defaults file.  The file will
     be searched for first in the working directory, and then in
     the `defaults` subdirectory of the user data directory
-    (see `--data-dir`).  The `.yaml` extension may be omitted.
+    (see `--data-dir`). If *FILE* lacks an extension, pandoc will
+    also try adding the `.yaml` extension if *FILE* is not found.
     See the section [Defaults files] for more information on the
-    file format.  Settings from the defaults file may be
+    file format. Settings from the defaults file may be
     overridden or extended by subsequent options on the command
     line.
 
+`--completion=`*SHELL*
+
+:   Generate a shell completion script for the given shell, one of
+    `bash`, `zsh`, or `fish`.  To enable completion with pandoc,
+    evaluate the output of this command in your shell's startup
+    file.  For example, for bash, add this to your `.bashrc`:
+
+        eval "$(pandoc --completion=bash)"
+
+    For zsh, you will need to create a directory to store zsh
+    completions (e.g., `~/.local/share/zsh/site-functions`) or use
+    one of the existing directories listed by `zsh --pathdirs`.
+    Create the pandoc completion script in that directory:
+
+        pandoc --completion=zsh > ~/.local/share/zsh/site-functions/_pandoc
+
+    Then add these lines to your `.zshrc`:
+
+        fpath=(~/.local/share/zsh $fpath)
+        autoload -Uz compinit && compinit
+
 `--bash-completion`
 
-:   Generate a bash completion script.  To enable bash completion
-    with pandoc, add this to your `.bashrc`:
+:   *Deprecated.  Use `--completion=bash` instead.*
 
-        eval "$(pandoc --bash-completion)"
+`--sandbox[=true|false]`
+
+:   Run pandoc in a sandbox, limiting IO operations in readers
+    and writers to reading the files specified on the command line.
+    Note that this option does not limit IO operations by
+    filters or in the production of PDF documents.  But it does
+    offer security against, for example, disclosure of files
+    through the use of `include` directives.  Anyone using
+    pandoc on untrusted user input should use this option.
+
+    Note: some readers and writers (e.g., `docx`) need access to data
+    files.  If these are stored on the file system, then pandoc
+    will not be able to find them when run in `--sandbox` mode
+    and will raise an error. For these applications, we
+    recommend using a pandoc binary compiled with the `embed_data_files`
+    option, which causes the data files to be baked into the binary
+    instead of being stored on the file system.
 
 `--verbose`
 
@@ -502,15 +572,17 @@ header when requesting a document from a URL:
 [Jira]: https://jira.atlassian.com/secure/WikiRendererHelpAction.jspa?section=all
 [txt2tags]: https://txt2tags.org
 [EPUB]: http://idpf.org/epub
-[OPML]: http://dev.opml.org/spec2.html
+[OPML]: https://opml.org/spec2.opml
 [OpenDocument XML]: https://www.oasis-open.org/2021/06/16/opendocument-v1-3-oasis-standard-published/
 [ODT]: https://en.wikipedia.org/wiki/OpenDocument
 [Plain Old Documentation]: https://perldoc.perl.org/perlpod
 [Textile]: https://textile-lang.com
-[MediaWiki markup]: https://www.mediawiki.org/wiki/Help:Formatting
+[MediaWiki markup]: https://www.mediawiki.org/wiki/Special:MyLanguage/Help:Formatting
 [DokuWiki markup]: https://www.dokuwiki.org/dokuwiki
 [ZimWiki markup]: https://zim-wiki.org/manual/Help/Wiki_Syntax.html
 [XWiki markup]: https://www.xwiki.org/xwiki/bin/view/Documentation/UserGuide/Features/XWikiSyntax/
+[XLSX]: https://en.wikipedia.org/wiki/Microsoft_Excel#File_formats
+[Vimdoc]: https://vimhelp.org/helphelp.txt.html#help-writing
 [TWiki markup]: https://twiki.org/cgi-bin/view/TWiki/TextFormattingRules
 [TikiWiki markup]: https://doc.tiki.org/Wiki-Syntax-Text#The_Markup_Language_Wiki-Syntax
 [Haddock markup]: https://www.haskell.org/haddock/doc/html/ch03s08.html
@@ -524,15 +596,16 @@ header when requesting a document from a URL:
 [RIS]: https://en.wikipedia.org/wiki/RIS_(file_format)
 [Emacs Org mode]: https://orgmode.org
 [AsciiDoc]: https://asciidoc.org/
-[AsciiDoctor]: https://asciidoctor.org/
+[Asciidoctor]: https://asciidoctor.org/
 [`asciidoc-py`]: https://github.com/asciidoc-py/asciidoc-py
 [DZSlides]: https://paulrouget.com/dzslides/
 [Word docx]: https://en.wikipedia.org/wiki/Office_Open_XML
+[Word doc]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc
 [PDF]: https://www.adobe.com/pdf/
 [reveal.js]: https://revealjs.com/
 [FictionBook2]: http://www.fictionbook.org/index.php/Eng:XML_Schema_Fictionbook_2.1
 [Jupyter notebook]: https://nbformat.readthedocs.io/en/latest/
-[InDesign ICML]: https://manualzz.com/doc/9627253/adobe-indesign-cs6-idml-cookbook
+[InDesign ICML]: https://web.archive.org/web/20211006210211/https://wwwimages.adobe.com/www.adobe.com/content/dam/acom/en/devnet/indesign/sdk/cs6/idml/idml-cookbook.pdf
 [TEI Simple]: https://github.com/TEIC/TEI-Simple
 [Muse]: https://amusewiki.org/library/manual
 [PowerPoint]: https://en.wikipedia.org/wiki/Microsoft_PowerPoint
@@ -544,6 +617,12 @@ header when requesting a document from a URL:
 [EndNote XML bibliography]: https://support.clarivate.com/Endnote/s/article/EndNote-XML-Document-Type-Definition
 [typst]: https://typst.app
 [mdoc]: https://mandoc.bsd.lv/man/mdoc.7.html
+[BBCode]: https://www.bbcode.org/reference.php
+[BBCode (FluxBB)]: https://web.archive.org/web/20210623155046/https://fluxbb.org/forums/help.php#bbcode
+[BBCode (Hubzilla)]: https://hubzilla.org/help/member/bbcode
+[BBCode (Steam)]: https://steamcommunity.com/comment/ForumTopic/formattinghelp
+[BBCode (phpBB)]: https://www.phpbb.com/community/help/bbcode
+[BBCode (xenForo)]: https://www.xenfocus.com/community/help/bb-codes/
 
 ## Reader options {.options}
 
@@ -710,25 +789,29 @@ header when requesting a document from a URL:
     `all` includes all insertions, deletions, and comments, wrapped
     in spans with `insertion`, `deletion`, `comment-start`, and
     `comment-end` classes, respectively. The author and time of
-    change is included. `all` is useful for scripting: only
+    change are included. `all` is useful for scripting: only
     accepting changes from a certain reviewer, say, or before a
     certain date. If a paragraph is inserted or deleted,
     `track-changes=all` produces a span with the class
     `paragraph-insertion`/`paragraph-deletion` before the
     affected paragraph break. This option only affects the docx
-    reader.
+    and doc readers.
 
-`--extract-media=`*DIR*
+`--extract-media=`*DIR*|*FILE*`.zip`
 
 :   Extract images and other media contained in or linked from
     the source document to the path *DIR*, creating it if
-    necessary, and adjust the images references in the document
+    necessary, and adjust the image references in the document
     so they point to the extracted files.  Media are downloaded,
     read from the file system, or extracted from a binary
     container (e.g. docx), as needed.  The original file paths
     are used if they are relative paths not containing `..`.
     Otherwise filenames are constructed from the SHA1 hash of
     the contents.
+
+    If the path given ends in `.zip`, then instead of creating
+    a directory, pandoc will create a zip archive containing the
+    media files.
 
 `--abbreviations=`*FILE*
 
@@ -742,6 +825,13 @@ header when requesting a document from a URL:
     Strings found in this list will be followed by a nonbreaking
     space, and the period will not produce sentence-ending space
     in formats like LaTeX.  The strings may not contain spaces.
+
+`--typst-input=`*KEY*[`=`*VAL*]
+
+:   Set a parameter value that will be made available to the typst
+    parser in `sys.inputs`, like `--input` in the `typst` CLI.
+    Either `:` or `=` may be used to separate *KEY* from *VAL*.
+    Values containing spaces must be quoted.
 
 `--trace[=true|false]`
 
@@ -791,10 +881,10 @@ header when requesting a document from a URL:
     a *list* value, the value will be added to the list. If it already
     has another kind of value, it will be made into a list containing
     the previous and the new value. For example,
-    `-V keyword=Joe -V author=Sue` makes `author` contain a list
+    `-V author=Joe -V author=Sue` makes `author` contain a list
     of strings: `Joe` and `Sue`.
 
-`--variable-json=`*KEY*[`=`:*JSON*]
+`--variable-json=`*KEY*[`=`*JSON*]
 
 :   Set the template variable *KEY* to the value specified by a JSON
     string (this may be a boolean, a string, a list, or a mapping;
@@ -804,24 +894,6 @@ header when requesting a document from a URL:
     string value `"false"`. Either `:` or `=` may be used to
     separate *KEY* from *VAL*. If the variable already has a
     value, this value will be replaced.
-
-`--sandbox[=true|false]`
-
-:   Run pandoc in a sandbox, limiting IO operations in readers
-    and writers to reading the files specified on the command line.
-    Note that this option does not limit IO operations by
-    filters or in the production of PDF documents.  But it does
-    offer security against, for example, disclosure of files
-    through the use of `include` directives.  Anyone using
-    pandoc on untrusted user input should use this option.
-
-    Note: some readers and writers (e.g., `docx`) need access to data
-    files.  If these are stored on the file system, then pandoc
-    will not be able to find them when run in `--sandbox` mode
-    and will raise an error. For these applications, we
-    recommend using a pandoc binary compiled with the `embed_data_files`
-    option, which causes the data files to be baked into the binary
-    instead of being stored on the file system.
 
 `-D` *FORMAT*, `--print-default-template=`*FORMAT*
 
@@ -889,13 +961,16 @@ header when requesting a document from a URL:
     on `man`, `docbook4`, `docbook5`, or `jats` output.
 
     Note that if you are producing a PDF via `ms` and using
-    (the default) `pdfroff` as a `--pdf-engine`, the table
-    of contents will appear at the beginning of the
-    document, before the title.  If you would prefer it to
-    be at the end of the document, use the option
-    `--pdf-engine-opt=--no-toc-relocation`. If `groff` is
-    used as the `--pdf-engine`, the table of contents will
-    always appear at the end of the document.
+    (the default) `groff` as a `--pdf-engine`, the table of
+    contents will appear at the end of the document. If you would
+    prefer it to be at the beginning of the document, before the
+    title, you can use `--pdf-engine=pdfroff`.
+
+    Because the entries in a table of contents need heading
+    identifiers to link to, this option forces the
+    [`auto_identifiers`](#extension-auto_identifiers) extension on
+    for the input format, even when it is off by default (as it is
+    for `typst`).
 
 `--toc-depth=`*NUMBER*
 
@@ -927,27 +1002,20 @@ header when requesting a document from a URL:
     inside raw HTML blocks when the `markdown_in_html_blocks`
     extension is not set.
 
-`--syntax-highlighting="default"|"none"|"idiomatic"|`*STYLE*`|`*FILE*
+`--syntax-highlighting=default|none|idiomatic|`*STYLE*`|`*FILE*
 
 :   The method to use for code syntax highlighting. Setting a
     specific *STYLE* causes highlighting to be performed with the
     internal highlighting engine, using KDE syntax definitions and
-    styles. The `"idiomatic"` method uses a format-specific
+    styles. The `idiomatic` method uses a format-specific
     highlighter if one is available, or the default style if the
     target format has no idiomatic highlighting method. Setting this
     option to `none` disables all syntax highlighting. The
-    `"default"` method uses a format-specific default.
+    `default` method uses a format-specific default.
 
     The default for HTML, EPUB, Docx, Ms, Man, and LaTeX output is
-    to use the internal highlighter with the default style; Typst
-    output relies on Typst's own syntax highlighting system by
-    default.
-
-    The [`listings`][] LaTeX package is used for idiomatic
-    highlighting in LaTeX. The package does not support multi-byte
-    encoding for source code. To handle UTF-8 you would need to
-    use a custom template. This issue is fully documented here:
-    [Encoding issue with the listings package][].
+    to use the internal highlighter with the default style; for Typst
+    it is to use Typst's own syntax highlighting system.
 
     Style options are `pygments` (the default), `kate`,
     `monochrome`, `breezeDark`, `espresso`, `zenburn`, `haddock`,
@@ -1086,7 +1154,7 @@ header when requesting a document from a URL:
     link to will not be incorporated in the document.
     Limitation: resources that are loaded dynamically through
     JavaScript cannot be incorporated; as a result, fonts may
-    be missing when `--mathjax` is used, and some
+    be missing when `--math-method=mathjax` is used, and some
     advanced features (e.g.  zoom or speaker notes) may not work
     in an offline "self-contained" `reveal.js` slide show.
 
@@ -1100,7 +1168,10 @@ header when requesting a document from a URL:
 `--link-images[=true|false]`
 
 :   Include links to images instead of embedding the images in ODT.
-    (This option currently only affects ODT output.)
+    (This option currently only affects `odt` and `fodt` output.)
+    This is worth considering for `fodt`, where images have to be
+    base64-encoded and so take about a third more space than in the
+    compressed `odt` package.
 
 `--html-q-tags[=true|false]`
 
@@ -1204,7 +1275,7 @@ header when requesting a document from a URL:
 `--listings[=true|false]`
 
 :   *Deprecated, use `--syntax-highlighting=idiomatic` or
-    `--syntax-highlighting=default` instead.
+    `--syntax-highlighting=default` instead.*
 
     Use the [`listings`] package for LaTeX code blocks. The package
     does not support multi-byte encoding for source code. To handle UTF-8
@@ -1294,7 +1365,7 @@ header when requesting a document from a URL:
         To produce a custom `reference.docx`, first get a copy of
         the default `reference.docx`: `pandoc
         -o custom-reference.docx --print-default-data-file reference.docx`.
-        Then open `custom-reference.docx` in Word, modify the
+        Then open `custom-reference.docx` in Word or LibreOffice, modify the
         styles as you wish, and save the file.  For best
         results, do not make changes to this file other than
         modifying the styles used by pandoc:
@@ -1362,6 +1433,12 @@ header when requesting a document from a URL:
         Then open `custom-reference.odt` in LibreOffice, modify
         the styles as you wish, and save the file.
 
+        `fodt` output uses the same reference documents as `odt`;
+        the reference is still a zipped `.odt`, which is flattened
+        along with the generated content.  Note that an automatic
+        style of the reference document is dropped, with a warning,
+        if the generated content defines a style of the same name.
+
     PowerPoint
 
     :   Templates included with Microsoft PowerPoint 2013 (either with
@@ -1413,7 +1490,7 @@ header when requesting a document from a URL:
     In the template, `%n` will be replaced by the chunk number (padded
     with leading 0s to 3 digits), `%s` with the section number of the chunk,
     `%h` with the heading text (with formatting removed), `%i` with
-    the section identifier. For example, `%section-%s-%i.html` might
+    the section identifier. For example, `section-%s-%i.html` might
     be resolved to `section-1.1-introduction.html`. The characters
     `/` and `\` are not allowed in chunk templates and will be
     ignored. The default is `%s-%i.html`.
@@ -1447,7 +1524,7 @@ header when requesting a document from a URL:
     `<dc:title>` (from the document title), `<dc:creator>` (from the
     document authors), `<dc:date>` (from the document date, which should
     be in [ISO 8601 format]), `<dc:language>` (from the `lang`
-    variable, or, if is not set, the locale), and `<dc:identifier
+    variable, or, if it is not set, the locale), and `<dc:identifier
     id="BookId">` (a randomly generated UUID). Any of these may be
     overridden by elements in the metadata file.
 
@@ -1524,7 +1601,7 @@ header when requesting a document from a URL:
         `pagedjs-cli`;
         see [print-css.rocks](https://print-css.rocks) for a good
         introduction to PDF generation from HTML/CSS)
-    - `-t ms`:  `pdfroff`
+    - `-t ms`:  `groff`
     - `-t typst`: `typst`
 
     This option is normally intended to be used when a PDF
@@ -1578,7 +1655,7 @@ header when requesting a document from a URL:
 :   Set the `bibliography` field in the document's metadata to *FILE*,
     overriding any value set in the metadata.  If you supply
     this argument multiple times, each *FILE* will be added to
-    bibliography.  If *FILE* is a URL, it will be fetched
+    the bibliography.  If *FILE* is a URL, it will be fetched
     via HTTP. If *FILE* is not found relative to the
     working directory, it will be sought in the resource path
     (see `--resource-path`).
@@ -1617,60 +1694,85 @@ header when requesting a document from a URL:
     output. It is intended for use in producing a LaTeX file
     that can be processed with [`bibtex`] or [`biber`].
 
-## Math rendering in HTML {.options}
+## Math rendering {.options}
 
-The default is to render TeX math as far as possible using
-Unicode characters.  Formulas are put inside a `span` with
-`class="math"`, so that they may be styled differently from the
-surrounding text if needed. However, this gives acceptable
-results only for basic math, usually you will want to use
-`--mathjax` or another of the following options.
+`--math-method`=*METHOD*[`:`*URL*]
+
+:   Specify the method used to display TeX math. The following
+    methods are possible (some take an optional URL, separated
+    from the method name by a colon). The default value is `mathml`.
+
+    `plain`
+
+      : Render math using Unicode characters, to the extent possible.
+        When this is not possible, fall back to plain TeX.
+
+    `mathjax`[`:`*URL*]
+
+      : Render math using [MathJax]. TeX math will be put between
+        `\(...\)` (for inline math) or `\[...\]` (for display
+        math) and wrapped in `<span>` tags with class `math`.
+        Then the MathJax JavaScript will render it. The *URL*
+        should point to the `MathJax.js` load script. If a *URL*
+        is not provided, a link to the Cloudflare CDN will be
+        inserted. This method works in HTML and HTML-derived formats.
+
+    `mathml`
+
+      : Convert TeX math to [MathML]. MathML is supported
+        natively by the main web browsers and most e-book
+        readers. This option works in HTML and XML formats.
+
+    `webtex`[`:`*URL*]
+
+      : Convert TeX formulas to `<img>` tags that link to an external script
+        that converts formulas to images. The formula will be URL-encoded
+        and concatenated with the URL provided. For SVG images you can for
+        example use
+        `--math-method=webtex:https://latex.codecogs.com/svg.latex?`.
+        If no URL is specified, the CodeCogs URL generating PNGs
+        will be used (`https://latex.codecogs.com/png.latex?`).
+        Note:  this method works not just in HTML but in Markdown,
+        which is useful if you're targeting a version of Markdown
+        without native math support.
+
+    `katex`[`:`*URL*]
+
+      : Use [KaTeX] to display embedded TeX math in HTML output.
+        The *URL* is the base URL for the KaTeX library. That directory
+        should contain a `katex.min.js` and a `katex.min.css` file.
+        If a *URL* is not provided, a link to the KaTeX CDN will be inserted.
+        This method works in HTML and HTML-derived formats.
+
+    `gladtex`
+
+    : Enclose TeX math in `<eq>` tags in HTML output.  The resulting HTML
+      can then be processed by [GladTeX] to produce SVG images of the typeset
+      formulas and an HTML file with these images embedded.
+
+          pandoc -s --math-method=gladtex input.md -o myfile.htex
+          gladtex -d image_dir myfile.htex
+          # produces myfile.html and images in image_dir
 
 `--mathjax`[`=`*URL*]
 
-:   Use [MathJax] to display embedded TeX math in HTML output.
-    TeX math will be put between `\(...\)` (for inline math)
-    or `\[...\]` (for display math) and wrapped in `<span>` tags
-    with class `math`. Then the MathJax JavaScript will render it.
-    The *URL* should point to the `MathJax.js` load script.
-    If a *URL* is not provided, a link to the Cloudflare CDN will
-    be inserted.
+:   *Deprecated.  Use `--math-method=mathjax`[`:`*URL*] instead.*
 
 `--mathml`
 
-:   Convert TeX math to [MathML] (in `epub3`, `docbook4`,
-    `docbook5`, `jats`, `html4` and `html5`).  This is the
-    default in `odt` output. MathML is supported natively by
-    the main web browsers and select e-book readers.
+:   *Deprecated.  Use `--math-method=mathml` instead.*
 
 `--webtex`[`=`*URL*]
 
-:   Convert TeX formulas to `<img>` tags that link to an external script
-    that converts formulas to images. The formula will be URL-encoded
-    and concatenated with the URL provided. For SVG images you can for
-    example use `--webtex https://latex.codecogs.com/svg.latex?`.
-    If no URL is specified, the CodeCogs URL generating PNGs
-    will be used (`https://latex.codecogs.com/png.latex?`).
-    Note:  the `--webtex` option will affect Markdown output
-    as well as HTML, which is useful if you're targeting a
-    version of Markdown without native math support.
+:   *Deprecated.  Use `--math-method=webtex`[`:`*URL*] instead.*
 
 `--katex`[`=`*URL*]
 
-:   Use [KaTeX] to display embedded TeX math in HTML output.
-    The *URL* is the base URL for the KaTeX library. That directory
-    should contain a `katex.min.js` and a `katex.min.css` file.
-    If a *URL* is not provided, a link to the KaTeX CDN will be inserted.
+:   *Deprecated.  Use `--math-method=katex`[`:`*URL*] instead.*
 
 `--gladtex`
 
-:   Enclose TeX math in `<eq>` tags in HTML output.  The resulting HTML
-    can then be processed by [GladTeX] to produce SVG images of the typeset
-    formulas and an HTML file with these images embedded.
-
-        pandoc -s --gladtex input.md -o myfile.htex
-        gladtex -d image_dir myfile.htex
-        # produces myfile.html and images in image_dir
+:   *Deprecated.  Use `--math-method=gladtex` instead.*
 
 [MathML]: https://www.w3.org/Math/
 [MathJax]: https://www.mathjax.org
@@ -1744,7 +1846,9 @@ Nonzero exit codes have the following meanings:
 # Defaults files
 
 The `--defaults` option may be used to specify a package
-of options, in the form of a YAML file.
+of options, in the form of a YAML or JSON file. Examples in
+this section will be given in YAML, but the equivalent forms in
+JSON will also work.
 
 Fields that are omitted will just have their regular
 default values.  So a defaults file can be as simple as
@@ -1752,6 +1856,12 @@ one line:
 
 ``` yaml
 verbosity: INFO
+```
+
+or in JSON:
+
+``` json
+{ "verbosity": "INFO" }
 ```
 
 In fields that expect a file path (or list of file paths), the
@@ -1946,6 +2056,11 @@ those in another file included with a `defaults:` entry.
 | ```                              | ```                               |
 +----------------------------------+-----------------------------------+
 | ```                              | ``` yaml                          |
+| --typst-input foo=bar            | typst-inputs:                     |
+|                                  |   foo: bar                        |
+| ```                              | ```                               |
++----------------------------------+-----------------------------------+
+| ```                              | ``` yaml                          |
 | --trace                          | trace: true                       |
 | ```                              | ```                               |
 +----------------------------------+-----------------------------------+
@@ -1987,7 +2102,7 @@ To include the built-in citeproc filter, use either `citeproc` or
 | ```                              | ```                               |
 +----------------------------------+-----------------------------------+
 | ```                              | ``` yaml                          |
-| --wrap 60                        | wrap: 60                          |
+| --wrap preserve                  | wrap: "preserve"                  |
 | ```                              | ```                               |
 +----------------------------------+-----------------------------------+
 | ```                              | ``` yaml                          |
@@ -2258,36 +2373,24 @@ of `filters` (see [Reader options](#reader-options-1)).
 | command line                     | defaults file                     |
 +:=================================+:==================================+
 | ```                              | ``` yaml                          |
-| --mathjax                        | html-math-method:                 |
+| --math-method=mathjax            | math-method     :                 |
 |                                  |   method: mathjax                 |
 | ```                              | ```                               |
 +----------------------------------+-----------------------------------+
 | ```                              | ``` yaml                          |
-| --mathml                         | html-math-method:                 |
+| --math-method=webtex:URL         | math-method:                      |
+|                                  |   method: webtex                  |
+|                                  |   url: mathjax                    |
+| ```                              | ```                               |
++----------------------------------+-----------------------------------+
+| ```                              | ``` yaml                          |
+| --math-method=mathml             | math-method:                      |
 |                                  |   method: mathml                  |
 | ```                              | ```                               |
 +----------------------------------+-----------------------------------+
-| ```                              | ``` yaml                          |
-| --webtex                         | html-math-method:                 |
-|                                  |   method: webtex                  |
-| ```                              | ```                               |
-+----------------------------------+-----------------------------------+
-| ```                              | ``` yaml                          |
-| --katex                          | html-math-method:                 |
-|                                  |   method: katex                   |
-| ```                              | ```                               |
-+----------------------------------+-----------------------------------+
-| ```                              | ``` yaml                          |
-| --gladtex                        | html-math-method:                 |
-|                                  |   method: gladtex                 |
-| ```                              | ```                               |
-+----------------------------------+-----------------------------------+
 
-In addition to the values listed above, `method` can have the
-value `plain`.
-
-If the command line option accepts a URL argument, an `url:` field can
-be added to `html-math-method:`.
+If the command line option accepts a URL argument, a `url:` field can
+be added to `math-method:`.
 
 ## Options for wrapper scripts
 
@@ -2711,7 +2814,7 @@ Currently the following pipes are predefined:
 
 - `roman`:  Converts textual values that can be
   read as an integer into lowercase roman numerals.
-  This can be used to get lettered enumeration from array indices.
+  This can be used to get roman-numeral enumeration from array indices.
   To get uppercase roman, chain with `uppercase`.
 
 - `left n "leftborder" "rightborder"`:  Renders a textual value
@@ -2865,17 +2968,24 @@ ODT or pptx.
     to e.g. `20px`, but it also accepts `pt`
     (12pt = 16px in most browsers).
 
-`fontcolor`
+`fontcolor`, `fontcolordark`
 :   sets the CSS `color` property on the `html` element.
 
-`linkcolor`
+`linkcolor`, `linkcolordark`
 :   sets the CSS `color` property on all links.
 
-`monofont`
-:   sets the CSS `font-family` property on `code` elements.
+`quotebordercolor`, `quotebordercolordark`
+:   sets the CSS `border-color` property for the left-border of
+    `blockquote` elements.
 
-`monobackgroundcolor`
-:   sets the CSS `background-color` property on `code` elements
+`quotecolor`, `quotecolordark`
+:   sets the CSS `color` property for `blockquote` elements.
+
+`monofont`
+:   sets the CSS `font-family` property on `code` and `pre` elements.
+
+`monobackgroundcolor`, `monobackgroundcolordark`
+:   sets the CSS `background-color` property on `code` and `pre` elements
     and adds extra padding.
 
 `linestretch`
@@ -2885,7 +2995,7 @@ ODT or pptx.
 `maxwidth`
 :   sets the CSS `max-width` property (default is 36em).
 
-`backgroundcolor`
+`backgroundcolor`, `backgroundcolordark`
 :   sets the CSS `background-color` property on the `html` element.
 
 `margin-left`, `margin-right`, `margin-top`, `margin-bottom`
@@ -2913,12 +3023,47 @@ To override or extend some [CSS] for just one document, include for example:
 
 [CSS]: https://developer.mozilla.org/en-US/docs/Learn/CSS
 
+#### Note on `color-scheme`
+
+By default, the browser's chosen `color-scheme` (either `light` or `dark`)
+will affect the color of various unstyled elements like input fields, which are
+generally only applicable if your document is specifically targeting HTML.
+
+By default, Pandoc emits `color-scheme: light dark` to allow the system to
+choose between a default light-mode or dark-mode scheme, but it alters this
+if variables specifically override colors, under the assumption that the user
+wishes for that scheme to always be used.
+
+Currently, this is only per a basic heuristic that checks whether the following
+variables are provided:
+
+* `fontcolor`
+* `fontcolordark`
+* `backgroundcolor`
+* `backgroundcolordark`
+
+And if only one "mode" is provided (light or dark), `color-scheme` is set so
+that this chosen mode is used always, regardless of the system's preference for
+light or dark mode.
+
+Note that there are a few caveats to this, namely that:
+
+* If the browser does not support `light-dark` (older than ~2024), then it will
+  always choose light mode, regardless of this override.
+* When printing, light mode is always chosen, and color variables are ignored.
+* Syntax highlighting is currently unaffected by color scheme.
+
+In general, if you wish to override the theming for a single scheme, you should
+choose to override either the normal `*color` variables (light mode) or the
+`*colordark` variables (dark mode) to ensure that the styles do not conflict
+with other styles added by new versions of Pandoc or the browser itself.
+
 ### Variables for HTML math
 
 `classoption`
-:   when using `--katex`, you can render display math equations
-    flush left using [YAML metadata](#layout) or with `-M
-    classoption=fleqn`.
+  : when using `--math-method=katex`, you can render display
+    math equations flush left using [YAML metadata](#layout) or
+    with `-M classoption=fleqn`.
 
 ### Variables for HTML slides
 
@@ -2946,6 +3091,13 @@ pandoc](#slide-shows).
 :   additional attributes for the title slide of reveal.js slide shows.
     See [background in reveal.js, beamer, and pptx] for an example.
 
+`highlightjs-theme`
+:   highlight.js theme for code highlighting when using
+    `--syntax-highlighting=idiomatic` with reveal.js (defaults to
+    `monokai`). See the [highlight.js demo page] for available themes.
+
+[highlight.js demo page]: https://highlightjs.org/demo
+
 All [reveal.js configuration options] are available as variables.
 To turn off boolean flags that default to true in reveal.js, use `0`.
 
@@ -2969,6 +3121,9 @@ These variables change the appearance of PDF slides using [`beamer`].
 `logo`
 :   logo image for slides
 
+`logooptions`
+:   options for logo image (e.g., `width`, `height`)
+
 `navigation`
 :   controls navigation symbols (default is `empty` for no navigation
     symbols; other valid values are `frame`, `vertical`, and `horizontal`)
@@ -2986,7 +3141,7 @@ These variables change the appearance of PDF slides using [`beamer`].
 :   image for title slide: can be a list
 
 `titlegraphicoptions`
-:   options for title slide image
+:   options for title slide image (e.g., `width`, `height`)
 
 `shorttitle`, `shortsubtitle`, `shortauthor`, `shortinstitute`, `shortdate`
 :   some beamer themes use short versions of the title, subtitle, author,
@@ -3053,6 +3208,11 @@ Pandoc uses these variables when [creating a PDF] with a LaTeX engine.
         - left=20mm
         - heightrounded
         ...
+
+`shorthands`
+:   Enable language-specific shorthands when loading `babel`.
+    (By default, pandoc includes `shorthands=off` when loading
+    `babel`, disabling language-specific shorthands.)
 
 `hyperrefoptions`
 :   option for [`hyperref`] package, e.g. `linktoc=all`;
@@ -3253,6 +3413,17 @@ These variables function when using BibLaTeX for [citation rendering].
 
     See the section on [reproducible builds].
 
+`pdfstandard`
+:   PDF standard(s) for the document, e.g. `ua-2`, `a-4f`.
+    Supports PDF/A, PDF/X, and PDF/UA variants.
+    Requires LuaLaTeX and LaTeX 2023+. Repeat for multiple standards:
+
+        ---
+        pdfstandard:
+        - ua-2
+        - a-4f
+        ...
+
 [KOMA-Script]: https://ctan.org/pkg/koma-script
 [LaTeX Font Catalogue]: https://tug.org/FontCatalogue/
 [LaTeX font encodings guide]: https://ctan.org/pkg/encguide
@@ -3341,7 +3512,7 @@ Pandoc uses these variables when [creating a PDF] with ConTeXt.
 
 `pdfaintent`
 :   when used in conjunction with `pdfa`, specifies the output intent for
-    the colors, e.g. `ISO coated v2 300\letterpercent\space (ECI)`
+    the colors, e.g. `ISO coated v2 300\letterpercent\space (ECI)`.
     If left unspecified, `sRGB IEC61966-2.1` is used as default.
 
 `toc`
@@ -3412,7 +3583,7 @@ The `--css` option also affects the output.
 ### Variables for Typst
 
 `template`
-:   Typst template to use.
+:   Typst template to use (relative path only).
 
 `margin`
 :   A dictionary with the fields defined in the Typst documentation:
@@ -3438,7 +3609,9 @@ The `--css` option also affects the output.
 :    Number of columns for body text.
 
 `thanks`
-:   contents of acknowledgments footnote after document title
+:   contents of acknowledgments footnote after document title.
+    (Note: as of typst 0.15, this does not work properly,
+    due to an upstream issue; see jgm/pandoc#11807.)
 
 `mathfont`, `codefont`
 :    Name of system font to use for math and code, respectively.
@@ -3450,10 +3623,20 @@ The `--css` option also affects the output.
 :   color for external links, internal links, and citation links,
     respectively: expects a hexadecimal color code
 
+`csl-entry-spacing`
+:   entry spacing between citeproc-generated bibliography entries
+    (with a unit, e.g. `1em`). This will be set automatically
+    based on the CSL style but can be overridden.
+
+`csl-hanging-indent`
+:   amount of hanging indent in citeproc-generated bibliography entries
+    (with a unit, e.g. `1.5em`). This will be set automatically
+    based on the CSL style but can be overridden.
+
 ### Variables for ms
 
 `fontfamily`
-:   `A` (Avant Garde), `B` (Bookman), `C` (Helvetica), `HN`
+:   `A` (Avant Garde), `B` (Bookman), `H` (Helvetica), `HN`
     (Helvetica Narrow), `P` (Palatino), or `T` (Times New Roman).
     This setting does not affect source code, which is always
     displayed using monospace Courier. These built-in fonts are
@@ -3474,6 +3657,11 @@ The `--css` option also affects the output.
 [`install-font.sh`]: https://www.schaffter.ca/mom/bin/install-font.sh
 [ms-font-steps]: https://www.schaffter.ca/mom/momdoc/appendices.html#steps
 
+### Variables for RTF
+
+`fontsize`
+:   font size for body text, e.g. `12pt` or `12.5pt`.
+
 ### Variables set automatically
 
 Pandoc sets these variables automatically in response to [options] or
@@ -3490,12 +3678,16 @@ on the output format, and include the following:
     The recognized formats for `date` are: `mm/dd/yyyy`,
     `mm/dd/yy`, `yyyy-mm-dd` (ISO 8601), `dd MM yyyy`
     (e.g. either `02 Apr 2018` or `02 April 2018`),
-    `MM dd, yyyy` (e.g. `Apr. 02, 2018` or `April 02, 2018),
-    `yyyy[mm[dd]]` (e.g. `20180402, `201804` or `2018`).
+    `MM dd, yyyy` (e.g. `Apr. 02, 2018` or `April 02, 2018`),
+    `yyyy[mm[dd]]` (e.g. `20180402`, `201804` or `2018`).
 
 `header-includes`
 :   contents specified by `-H/--include-in-header` (may have multiple
     values)
+
+`highlighting-css`
+:   CSS generated when pandoc applies its built-in [syntax highlighting]
+    to code in HTML output. The default `styles.html` partial includes it.
 
 `include-before`
 :   contents specified by `-B/--include-before-body` (may have
@@ -3603,7 +3795,7 @@ en-dash and `---` for em-dash).  If `smart` is disabled,
 then in reading LaTeX pandoc will parse these characters
 literally.  In writing LaTeX, enabling `smart` tells pandoc
 to use the ligatures when possible; if `smart` is disabled
-pandoc will use unicode quotation mark and dash characters.
+pandoc will use Unicode quotation mark and dash characters.
 
 ## Headings and sections
 
@@ -3615,13 +3807,13 @@ automatically assigned a unique identifier based on the heading text.
 This extension can be enabled/disabled for the following formats:
 
 input formats
-:  `markdown`, `latex`, `rst`, `mediawiki`, `textile`
+:  `markdown`, `latex`, `rst`, `mediawiki`, `textile`, `man`, `typst`
 
 output formats
 :  `markdown`, `muse`
 
 enabled by default in
-:  `markdown`, `muse`
+:  `markdown`, `muse`, `man`
 
 The default algorithm used to derive the identifier from the
 heading text is:
@@ -3810,20 +4002,22 @@ omitted.
 This extension can be enabled/disabled for the following formats:
 
 input formats
-:  `docx`, `html`
+:  `doc`, `docx`, `html`
 
 output formats
 :  `docx`, `odt`, `opendocument`, `html`, `latex`
 
 ### Extension: `native_numbering` ###
 
-Enables native numbering of figures and tables. Enumeration
-starts at 1.
-
-This extension can be enabled/disabled for the following formats:
+Enables numbering of figures and tables via counter fields
+specific to the target format. This extension
+can be enabled/disabled for the following formats:
 
 output formats
 :  `odt`, `opendocument`, `docx`
+
+If this extension is not enabled, tables and figures in these
+formats will not be numbered.
 
 ### Extension: `xrefs_name` ###
 
@@ -3848,9 +4042,9 @@ Links to headings, figures and tables inside the document are
 substituted with cross-references that will use the number
 of the referenced item. The original link text is discarded.
 This extension can be combined with `xrefs_name` in which case
-the name or caption numbers will appear after the number.
+the name or caption will appear after the number.
 
-For the `xrefs_number` to be useful heading numbers must be enabled
+For the `xrefs_number` extension to be useful, heading numbers must be enabled
 in the generated document, also table and figure captions must be enabled
 using for example the `native_numbering` extension.
 
@@ -3864,8 +4058,8 @@ output formats
 
 ### Extension: `styles` ### {#ext-styles}
 
-When converting from docx, add `custom-styles` attributes
-for all docx styles, regardless of whether pandoc understands
+When converting from docx or doc, add `custom-styles` attributes
+for all styles, regardless of whether pandoc understands
 the meanings of these styles. Because attributes cannot be
 added directly to paragraphs or text in the pandoc AST,
 paragraph styles will cause Divs to be created and character
@@ -3873,8 +4067,20 @@ styles will cause Spans to be created to hold the attributes.
 (Table styles will be added to the Table elements directly.)
 This extension can be used with [docx custom styles](#custom-styles).
 
+When converting from odt or fodt, add `custom-styles`
+attributes for paragraph and character styles, using the
+style names shown in the word processor. Automatic styles,
+which only record direct formatting, are not recorded; instead,
+the named style they are based on is used. A few styles are not
+recorded: the default paragraph style (`Default Paragraph Style`,
+or `Standard`), the default styles of table cells, and styles
+that pandoc interprets itself (such as `Emphasis` and `Strong
+Emphasis`). The paragraphs of list items are not wrapped in Divs.
+A heading gets a `custom-style` attribute if its style is not the
+standard one for its level.
+
 input formats
-:  `docx`
+:  `doc`, `docx`, `odt`, `fodt`
 
 ### Extension: `amuse` ###
 
@@ -3908,7 +4114,7 @@ be used to render native pandoc citations.
 
 ### Extension: `citations` (docx) {#docx-citations}
 
-When `citations` is enabled in `docx`, citations inserted
+When `citations` is enabled in `docx` or `doc`, citations inserted
 by Zotero or Mendeley or EndNote plugins will be parsed as native
 pandoc citations.  (Otherwise, the formatted citations generated
 by the bibliographic software will be parsed as regular text.)
@@ -4245,7 +4451,7 @@ Same as `fenced_code_blocks`, but uses backticks (`` ` ``) instead of tildes
 
 ### Extension: `fenced_code_attributes` ###
 
-Optionally, you may attach attributes to fenced or backtick code block using
+Optionally, you may attach attributes to a fenced or backtick code block using
 this syntax:
 
     ~~~~ {#mycode .haskell .numberLines startFrom="100"}
@@ -4487,6 +4693,10 @@ ordered list marker in place of a numeral:
 
 Note:  the '`#`' ordered list marker doesn't work with `commonmark`.
 
+As with `commonmark`, ordered sublists must start with `1` or the
+equivalent (e.g., `i` or `a`). This helps avoid unintentional
+lists caused by things like parenthesized dates.
+
 ### Extension: `startnum` ###
 
 Pandoc also pays attention to the type of list marker used, and to the
@@ -4548,19 +4758,19 @@ A definition begins with a colon or tilde, which may be indented one
 or two spaces.
 
 A term may have multiple definitions, and each definition may
-consist of one or more block elements (paragraph, code block,
-list, etc.), each indented four spaces or one tab stop.  The
-body of the definition (not including the first line)
-should be indented four spaces. However, as with
-other Markdown lists, you can "lazily" omit indentation except
-at the beginning of a paragraph or other block element:
+consist of one or more indented block elements (paragraph, code block,
+list, etc.). The blocks in the definition should be indented to the column
+of the first non-space content after the `:` or `~` marker, or
+(if the `four_space_rule` extension is enabled) four spaces or
+one tab stop. As with other Markdown lists, you can "lazily" omit
+indentation in paragraph continuation lines:
 
     Term 1
 
-    :   Definition
+    : Definition
     with lazy continuation.
 
-        Second paragraph of the definition.
+      Second paragraph of the definition.
 
 If you leave space before the definition (as in the example above),
 the text of the definition will be treated as a paragraph.  In some
@@ -4628,6 +4838,17 @@ This only works reliably, though, if the repeated item is in a list
 by itself, because each numbered example list will be numbered
 continuously from its starting number.
 
+In a longer (book-length) work, one might need to reset the example
+list counter at the beginning of each chapter. One can do that using the
+following syntax:
+
+    (1@foo) This item will be numbered 1, and subsequent example
+        list items will be numbered 2, 3, etc.
+
+Any number may be used instead of `1`. Note that if there are several
+example list items in a row, the number only has an effect if placed
+on the first of them.
+
 ### Ending a list ###
 
 What if you want to put an indented code block after a list?
@@ -4681,9 +4902,12 @@ lines that follow as a YAML metadata block or a table.
 
 ## Tables
 
-Four kinds of tables may be used. The first three kinds presuppose the use of
-a fixed-width font, such as Courier. The fourth kind can be used with
-proportionally spaced fonts, as it does not require lining up columns.
+Four kinds of tables may be used. The first three kinds (simple,
+multiline, and grid) require lining up columns and thus
+presuppose the use of a fixed-width font, such as Courier.
+The fourth kind (pipe tables) can be used with
+proportionally spaced fonts, as it does not require lining up
+columns.
 
 ### Extension: `table_captions` ###
 
@@ -4902,7 +5126,7 @@ contents will wrap, with the relative cell widths determined by
 the number of dashes in the line separating the table header
 from the table body. (For example `---|-` would make the first column 3/4
 and the second column 1/4 of the full text width.)
-On the other hand, if no lines are wider than column width, then
+On the other hand, if no lines are wider than the column width, then
 cell contents will not be wrapped, and the cells will be sized
 to their contents.
 
@@ -4919,6 +5143,44 @@ are not supported. In particular, to get non-default column alignment,
 you'll need to add colons as above.
 
 [PHP Markdown Extra tables]: https://michelf.ca/projects/php-markdown/extra/#table
+
+### Extension: `table_attributes` ###
+
+Attributes may be attached to tables by including them at the end
+of the caption. (For the syntax, see
+[`header_attributes`][Extension: `header_attributes`].)
+
+      : Here's the caption. {#ident .class key="value"}
+
+### Table placement in LaTeX ###
+
+By default, pandoc will render tables in LaTeX using the `longtable`
+environment. The tables will not "float" and they can span page boundaries.
+If you prefer standard "floating" tables (which are limited to what can
+fit on one page), add the `float` class to the table's attributes
+(which can be specified after the caption). Optionally, the `latex-placement`
+attribute may be used to pass parameters affecting the float placement:
+
+    : The caption of the table. {#ident .float latex-placement="ht"}
+
+To repeat the caption of a `longtable` on each page, add the
+`repeat-caption` class to the table's attributes. Repeated captions are
+not added to the list of tables. This class has no effect on tables with
+the `float` class, since those tables cannot span pages.
+
+    : The caption of the table. {.repeat-caption}
+
+Note that `longtable` does not work with two-column layouts, so if you
+are producing a two-column document using LaTeX, you will need to specify
+the `float` class on every table, or use this small Lua filter
+to add it automatically:
+
+```lua
+function Table(el)
+  el.classes:insert("float")
+  return el
+end
+```
 
 ## Metadata blocks
 
@@ -5017,6 +5279,7 @@ hyphens (`---`) at the top and a line of three hyphens (`---`) or three dots
 (`...`) at the bottom.  The initial line `---` must not be followed by a blank
 line. A YAML metadata block may occur anywhere in the document, but if
 it is not at the beginning, it must be preceded by a blank line.
+(Note that JSON may be used as well, because JSON is a subset of YAML.)
 
 Note that, because of the way pandoc concatenates input files
 when several are provided, you may also keep the metadata in a
@@ -5123,10 +5386,10 @@ will be interpreted as Markdown. For example:
       \renewcommand{\section}[1]{\clearpage\oldsection{#1}}
       ```
 
-Note:  the `yaml_metadata_block` extension works with
-`commonmark` as well as `markdown` (and it is enabled by default
-in `gfm` and `commonmark_x`).  However, in these formats the
-following restrictions apply:
+Note:  the `yaml_metadata_block` extension works not just with
+`markdown` but with `commonmark` (and it is enabled by default in
+`gfm` and `commonmark_x`). However, in `commonmark`, `gfm`,
+and `commonmark_x`, the following restrictions apply:
 
 - The YAML metadata block must occur at the beginning of the
   document (and there can be only one).  If multiple files are
@@ -5331,7 +5594,7 @@ LaTeX
   ~ It will appear verbatim surrounded by `\(...\)` (for inline
     math) or `\[...\]` (for display math).
 
-Markdown, Emacs Org mode, ConTeXt, ZimWiki
+Markdown, Emacs Org mode, ConTeXt, Txt2Tags, ZimWiki
   ~ It will appear verbatim surrounded by `$...$` (for inline
     math) or `$$...$$` (for display math).
 
@@ -5366,7 +5629,7 @@ ODT
   ~ It will be rendered, if possible, using MathML.
 
 DocBook
-  ~ If the `--mathml` flag is used, it will be rendered using MathML
+  ~ If `--math-method=mathml` is used, it will be rendered using MathML
     in an `inlineequation` or `informalequation` tag.  Otherwise it
     will be rendered, if possible, using Unicode characters.
 
@@ -5374,8 +5637,8 @@ Docx and PowerPoint
   ~ It will be rendered using OMML math markup.
 
 FictionBook2
-  ~ If the `--webtex` option is used, formulas are rendered as images
-    using CodeCogs or other compatible web service, downloaded
+  ~ If `--math-method=webtex` is used, formulas are rendered as images
+    using CodeCogs or another compatible web service, downloaded
     and embedded in the e-book. Otherwise, they will appear verbatim.
 
 HTML, Slidy, DZSlides, S5, EPUB
@@ -5396,17 +5659,18 @@ Markdown allows it, but it has been made an extension so that it can
 be disabled if desired.)
 
 The raw HTML is passed through unchanged in HTML, S5, Slidy, Slideous,
-DZSlides, EPUB, Markdown, CommonMark, Emacs Org mode, and Textile
-output, and suppressed in other formats.
+DZSlides, EPUB, Markdown, CommonMark, Emacs Org mode, Textile, and
+Txt2Tags output, and suppressed in other formats.
 
 For a more explicit way of including raw HTML in a Markdown
 document, see the [`raw_attribute` extension][Extension: `raw_attribute`].
 
-In the CommonMark format, if `raw_html` is enabled, superscripts,
+In commonmark output, if `raw_html` is enabled, superscripts,
 subscripts, strikeouts and small capitals will be represented as HTML.
-Otherwise, plain-text fallbacks will be used. Note that even if
-`raw_html` is disabled, tables will be rendered with HTML syntax if
-they cannot use pipe syntax.
+Otherwise, plain-text fallbacks will be used.
+
+Disabling the `raw_html` extension has no effect on `commonmark` (or
+`gfm` or `commonmark_x`) *input*.
 
 ### Extension: `markdown_in_html_blocks` ###
 
@@ -5455,7 +5719,7 @@ filters to manipulate groups of blocks.
 
 ### Extension: `native_spans` ###
 
-Use native pandoc `Span` blocks for content inside `<span>` tags.
+Use native pandoc `Span` elements for content inside `<span>` tags.
 For the most part this should give the same output as `raw_html`,
 but it makes it easier to write pandoc filters to manipulate groups
 of inlines.
@@ -5595,21 +5859,33 @@ before or after the link).
 
 The link consists of link text in square brackets, followed by a label in
 square brackets. (There cannot be space between the two unless the
-`spaced_reference_links` extension is enabled.) The link definition
-consists of the bracketed label, followed by a colon and a space, followed by
-the URL, and optionally (after a space) a link title either in quotes or in
-parentheses.  The label must not be parseable as a citation (assuming
-the `citations` extension is enabled):  citations take precedence over
-link labels.
+`spaced_reference_links` extension is enabled.) If the label is empty
+(`[]`), then it will implicitly be taken to be the same as the link text;
+thus `[foo][]` is equivalent to `[foo][foo]`. (If the
+`shortcut_reference_links` extension is enabled, the empty `[]`
+may be omitted.)
 
-Here are some examples:
+The link definition consists of the bracketed label, followed by
+a colon and a space, followed by the URL, and optionally (after a
+space) a link title either in quotes or in parentheses. The label
+must not be parseable as a citation (assuming the `citations`
+extension is enabled): citations take precedence over link
+labels.
 
-    [my label 1]: /foo/bar.html  "My title, optional"
-    [my label 2]: /foo
-    [my label 3]: https://fsf.org (The Free Software Foundation)
-    [my label 4]: /bar#special  'A title in single quotes'
+Here are some examples of reference links and link definitions:
 
-The URL may optionally be surrounded by angle brackets:
+    See [the website *I* built][my website].
+
+    See [my website][] and [the bar page][1] and
+    the [home page of the FSF][fsf].
+
+    [my website]: http://foo.bar.baz
+    [1]: /foo/bar.html  "My title, optional"
+    [fsf]: https://fsf.org (The Free Software Foundation)
+    [special page]: /bar#special  'A title in single quotes'
+
+The URL in a link definition may optionally be surrounded by
+angle brackets:
 
     [my label 5]: <http://foo.bar.baz>
 
@@ -5624,18 +5900,14 @@ Note that link labels are not case sensitive.  So, this will work:
 
     [Foo]: /bar/baz
 
-In an *implicit* reference link, the second pair of brackets is
-empty:
+The link definition may come either before or after a
+reference link that uses the label.
 
-    See [my website][].
-
-    [my website]: http://foo.bar.baz
-
-Note:  In `Markdown.pl` and most other Markdown implementations,
-reference link definitions cannot occur in nested constructions
-such as list items or block quotes.  Pandoc lifts this
-arbitrary-seeming restriction.  So the following is fine in pandoc,
-though not in most other implementations:
+Note: In some Markdown implementations, reference link
+definitions cannot occur in nested constructions such as list
+items or block quotes. Pandoc lifts this arbitrary-seeming
+restriction. So the following is fine in pandoc, though not in
+all implementations:
 
     > My block [quote].
     >
@@ -5669,7 +5941,8 @@ HTML slide shows and EPUB), LaTeX, and ConTeXt.
 ## Images
 
 A link immediately preceded by a `!` will be treated as an image.
-The link text will be used as the image's alt text:
+The link text (the part in square brackets) will be used as the
+image's alt text:
 
     ![la lune](lalune.jpg "Voyage to the moon")
 
@@ -5681,28 +5954,36 @@ The link text will be used as the image's alt text:
 
 An image with nonempty alt text, occurring by itself in a
 paragraph, will be rendered as a figure with a caption.  The
-image's alt text will be used as the caption.
+image's description will be used as the caption.
 
-    ![This is the caption](/url/of/image.png)
+    ![This is the caption.](image.png)
 
 How this is rendered depends on the output format. Some output
 formats (e.g. RTF) do not yet support figures. In those
 formats, you'll just get an image in a paragraph by itself, with
-no caption. For LaTeX output, you can specify a [figure's
-positioning](https://www.overleaf.com/learn/latex/Positioning_images_and_tables#The_figure_environment)
-by adding the `latex-placement` attribute.
-
-    ![This is the caption](/url/of/image.png){latex-placement="ht"}
+no caption.
 
 If you just want a regular inline image, just make sure it is not
 the only thing in the paragraph. One way to do this is to insert a
 nonbreaking space after the image:
 
-    ![This image won't be a figure](/url/of/image.png)\
+    ![This image won't be a figure](image.png)\
 
 Note that in reveal.js slide shows, an image in a paragraph
 by itself that has the `r-stretch` class will fill the screen,
 and the caption and figure tags will be omitted.
+
+To specify an alt text for the image that is different
+from the caption, you can use an explicit attribute (assuming the
+`link_attributes` extension is set):
+
+    ![The caption.](image.png){alt="description of image"}
+
+For LaTeX output, you can specify a [figure's
+positioning](https://www.overleaf.com/learn/latex/Positioning_images_and_tables#The_figure_environment)
+by adding the `latex-placement` attribute.
+
+    ![The caption.](image.png){latex-placement="ht"}
 
 ### Extension: `link_attributes` ###
 
@@ -5740,7 +6021,7 @@ For example:
   itself contains dpi information).
 - The `%` unit is generally relative to some available space.
   For example the above example will render to the following.
-  - HTML: `<img href="file.jpg" style="width: 50%;" />`
+  - HTML: `<img src="file.jpg" style="width: 50%;" />`
   - LaTeX: `\includegraphics[width=0.5\textwidth,height=\textheight]{file.jpg}`
     (If you're using a custom template, you need to configure `graphicx`
     as in the default template.)
@@ -5922,7 +6203,7 @@ locator term is used, "page" is assumed.
 
 In complex cases, you can force something to be treated as
 a locator by enclosing it in curly braces or prevent parsing
-the suffix as locator by prepending curly braces:
+the suffix as a locator by prepending curly braces:
 
     [@smith{ii, A, D-Z}, with a suffix]
     [@smith, {pp. iv, vi-xi, (xv)-(xvii)} with suffix here]
@@ -5952,6 +6233,17 @@ contains a citation, note that normal citations will be put in
 parentheses, while author-in-text citations will not.  For
 this reason, it is sometimes preferable to use the
 author-in-text style inside notes when using a note style.
+
+Many CSL styles will format citations differently when the
+same source has been cited earlier.  In documents with chapters,
+it is usually desirable to reset this position information
+at the beginning of every chapter. To do this, add the class
+`reset-citation-positions` to the heading for each chapter:
+
+    # The Beginning {.reset-citation-positions}
+
+Note that this class only has an effect when placed on
+top-level headings; it is ignored in nested blocks.
 
 [CSL user documentation]: https://citationstyles.org/authors/
 [CSL]: https://docs.citationstyles.org/en/stable/specification.html
@@ -6002,7 +6294,7 @@ or image itself, if these differ.
 
 ### Extension: `mark` ###
 
-To highlight out a section of text, begin and end it with
+To highlight a section of text, begin and end it
 with `==`. Thus, for example,
 
     This ==is deleted text.==
@@ -6160,9 +6452,6 @@ Supports [GitHub-style Markdown alerts], like
 
   [GitHub-style Markdown alerts]: https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts
 
-Note: This extension currently only works with commonmark:
-`commonmark`, `gfm`, `commonmark_x`.
-
 ### Extension: `autolink_bare_uris` ###
 
 Makes all absolute URIs into links, even when not surrounded by
@@ -6194,7 +6483,7 @@ for regular emphasis, add extra blank space around headings.
 
 ### Extension: `sourcepos` ###
 
-Include source position attributes when parsing `commonmark`.
+Include source position attributes when parsing `commonmark` or `djot`.
 For elements that accept attributes, a `data-pos` attribute
 is added; other elements are placed in a surrounding
 Div or Span element with a `data-pos` attribute.
@@ -6248,7 +6537,7 @@ and which are enabled by default, you can use the command
 where `FORMAT` is replaced with the name of the format.
 
 Note that the list of extensions for `commonmark`,
-`gfm`, and `commonmark_x` are defined relative to default
+`gfm`, and `commonmark_x` is defined relative to default
 commonmark.  So, for example, `backtick_code_blocks`
 does not appear as an extension, since it is enabled by
 default and cannot be disabled.
@@ -6273,8 +6562,8 @@ You can specify an external bibliography using the
 `bibliography` metadata field in a YAML metadata section or the
 `--bibliography` command line argument. If you want to use
 multiple bibliography files, you can supply multiple
-`--bibliography` arguments or set `bibliography` metadata field
-to YAML array.  A bibliography may have any of these formats:
+`--bibliography` arguments or set the `bibliography` metadata field
+to a YAML array.  A bibliography may have any of these formats:
 
   Format            File extension
   ------------      --------------
@@ -6406,7 +6695,7 @@ the following rules:
 
         Spin wave dispersion on the <span class="nocase">nm</span> scale
 
-### Conference Papers, Published vs. Unpublished
+### Conference papers, published vs. unpublished
 
 For a formally published conference paper, use the biblatex entry type
 `inproceedings` (which will be mapped to CSL `paper-conference`).
@@ -6424,7 +6713,6 @@ too, though `eventdate` will not be rendered by most CSL styles.
 Note that `venue` is for the event's venue, unlike `location`
 which describes the publisher's location; do not use the latter
 for an unpublished conference paper.
-
 
 ## Specifying a citation style
 
@@ -6487,7 +6775,7 @@ comma will be added if appropriate.)  Thus:
 ## Placement of the bibliography
 
 If the style calls for a list of works cited, it will be placed
-in a div with id `refs`, if one exists:
+in a div with id `refs`, if one exists:[^note-on-refs]
 
     ::: {#refs}
     :::
@@ -6495,6 +6783,13 @@ in a div with id `refs`, if one exists:
 Otherwise, it will be placed at the end of the document.
 Generation of the bibliography can be suppressed by setting
 `suppress-bibliography: true` in the YAML metadata.
+
+[^note-on-refs]:
+    Note that if `--file-scope` is used, a div written this way will be
+    given an identifier of the form `FILE__refs`, to avoid duplicate
+    identifiers (see `--file-scope`). In view of this possibility,
+    pandoc will place the bibliography in any div whose identifier is
+    `refs` *or* ends with `__refs`.
 
 If you wish the bibliography to have a section heading, you can
 set `reference-section-title` in the metadata, or put the heading
@@ -6549,8 +6844,8 @@ whether or not they appear in the document, by using a wildcard:
 
 For LaTeX output, you can also use [`natbib`] or [`biblatex`] to
 render the bibliography. In order to do so, specify bibliography
-files as outlined above, and add `--natbib` or `--biblatex`
-argument to pandoc invocation. Bear in mind that bibliography
+files as outlined above, and add the `--natbib` or `--biblatex`
+argument to the pandoc invocation. Bear in mind that bibliography
 files have to be in either BibTeX (for `--natbib`)
 or BibLaTeX (for `--biblatex`) format.
 
@@ -6564,7 +6859,7 @@ A few other metadata fields affect bibliography formatting:
     numerical styles only).  Defaults to false.
 
 `link-bibliography`
-:   If true, DOIs, PMCIDs, PMID, and URLs in bibliographies will
+:   If true, DOIs, PMCIDs, PMIDs, and URLs in bibliographies will
     be rendered as hyperlinks.  (If an entry contains a DOI, PMCID,
     PMID, or URL, but none of these fields are rendered by the style,
     then the title, or in the absence of a title the whole entry, will
@@ -6766,6 +7061,11 @@ These layouts are chosen from the default pptx reference doc included with
 pandoc, unless an alternative reference doc is specified using
 `--reference-doc`.
 
+When reading pptx, each slide becomes a level-2 heading with the
+identifier `slide-N`, followed by the slide's content. Slides hidden
+from the slide show are read too, with the class `hidden` on their
+heading.
+
 ## Incremental lists
 
 By default, these writers produce lists that display "all at once."
@@ -6880,6 +7180,27 @@ in handouts and presenter view.
 
 Notes are not yet supported for other slide formats, but the notes
 will not appear on the slides themselves.
+
+When reading pptx, the speaker notes of each slide are read into a
+`notes` div at the end of the slide's content, so a pptx file
+converted to Markdown and back keeps its notes.
+
+### Speaker notes on the title slide (PowerPoint)
+
+For PowerPoint output, the title slide is generated from the document's
+YAML metadata block. To add speaker notes to this slide, use a `notes`
+field in the metadata:
+
+    ---
+    title: My Presentation
+    author: Jane Doe
+    notes: |
+      Welcome everyone to this presentation.
+
+      Remember to introduce yourself and mention the key topics.
+    ---
+
+The `notes` field can contain multiple paragraphs and Markdown formatting.
 
 ## Columns
 
@@ -7034,6 +7355,18 @@ Slide 1 has background_image.png as its background.
 Slide 2 has a special image for its background, even though the heading has no content.
 ```
 
+## Hidden slides (pptx)
+
+In pptx output, a slide whose heading has the class `hidden`
+will be included in the presentation but hidden from the slide
+show (as with PowerPoint's "Hide Slide" command).  Conversely,
+the pptx reader adds the class `hidden` to the headings of
+hidden slides.
+
+```
+## Optional exercise {.hidden}
+```
+
 # EPUBs
 
 ## EPUB Metadata
@@ -7060,7 +7393,9 @@ Here is an example of a YAML metadata block with EPUB metadata:
       text: Sarah Jones
     identifier:
     - scheme: DOI
-      text: doi:10.234234.234/33
+      text: 'urn:doi:10.234234.234/33'
+    - scheme: ISBN-13
+      text: 'urn:isbn:9780000000000'
     publisher:  My Press
     rights: © 2007 John Smith, CC BY-NC
     ibooks:
@@ -7070,23 +7405,30 @@ Here is an example of a YAML metadata block with EPUB metadata:
 The following fields are recognized:
 
 `identifier`
-  ~ Either a string value or an object with fields `text` and
-    `scheme`.  Valid values for `scheme` are `ISBN-10`,
-    `GTIN-13`, `UPC`, `ISMN-10`, `DOI`, `LCCN`, `GTIN-14`,
-    `ISBN-13`, `Legal deposit number`, `URN`, `OCLC`,
-    `ISMN-13`, `ISBN-A`, `JP`, `OLCC`.
+  ~ Either a string value, or an object with fields `text` and
+    `scheme` (optional), or a list of such objects. Valid values for
+    `scheme` are `ISBN-10`, `GTIN-13`, `UPC`, `ISMN-10`, `DOI`,
+    `LCCN`, `GTIN-14`, `ISBN-13`, `Legal deposit number`, `URN`,
+    `OCLC number`, `Co-publisher’s ISBN-13`, `ISMN-13`, `ISBN-A`,
+    `JP e-code`, `OLCC number`, `JP Magazine ID`, `UPC-12+5`,
+    `BNF Control number`, `ISSN-13`, `ARK`, `Digital file
+    internal version number`. In the `text` field, it is
+    advisable to specify a URN as in the examples above. Note
+    that quotes are needed around a YAML field containing a colon.
 
 `title`
-  ~ Either a string value, or an object with fields `file-as` and
-    `type`, or a list of such objects.  Valid values for `type` are
-    `main`, `subtitle`, `short`, `collection`, `edition`, `extended`.
+  ~ Either a string value, or an object with fields `text`,
+    `file-as` (optional) and `type` (optional), or a list of such
+    objects. Valid values for `type` are `main`, `subtitle`,
+    `short`, `collection`, `edition`, `extended`.
 
 `creator`
-  ~ Either a string value, or an object with fields `role`, `file-as`,
-    and `text`, or a list of such objects.  Valid values for `role` are
-    [MARC relators], but
-    pandoc will attempt to translate the human-readable versions
-    (like "author" and "editor") to the appropriate marc relators.
+  ~ Either a string value, or an object with fields `text`,
+    `role` (optional), and `file-as` (optional), or a list of
+    such objects. Valid values for `role` are [MARC relators],
+    but pandoc will attempt to translate the human-readable
+    versions (like "author" and "editor") to the appropriate marc
+    relators.
 
 `contributor`
   ~ Same format as `creator`.
@@ -7100,12 +7442,14 @@ The following fields are recognized:
     language if nothing is specified.
 
 `subject`
-  ~ Either a string value, or an object with fields `text`, `authority`,
-    and `term`, or a list of such objects. Valid values for `authority`
-    are either a [reserved authority value] (currently `AAT`, `BIC`,
-    `BISAC`, `CLC`, `DDC`, `CLIL`, `EuroVoc`, `MEDTOP`, `LCSH`, `NDC`,
-    `Thema`, `UDC`, and `WGS`) or an absolute IRI identifying a custom
-    scheme. Valid values for `term` are defined by the scheme.
+  ~ Either a string value, or an object with fields `text`,
+    `authority` (optional), and `term` (optional), or a list of
+    such objects. Valid values for `authority` are either a
+    [reserved authority value] (currently `AAT`, `BIC`, `BISAC`,
+    `CLC`, `DDC`, `CLIL`, `EuroVoc`, `MEDTOP`, `LCSH`, `NDC`,
+    `Thema`, `UDC`, and `WGS`) or an absolute IRI identifying a
+    custom scheme. Valid values for `term` are defined by the
+    scheme.
 
 `description`
   ~ A string value.
@@ -7409,12 +7753,112 @@ soft line breaks in Markdown cells; `--markdown-headings=setext` will
 cause Setext-style headings to be used; and `--preserve-tabs` will
 prevent tabs from being turned to spaces.
 
+# Vimdoc
+
+The Vimdoc writer generates Vim help files and makes use of the following metadata
+variables:
+
+``` yaml
+abstract: "A short description"
+author: Author
+title: Title
+
+# Vimdoc-specific
+filename: "definition-lists.txt"
+vimdoc-prefix: pandoc
+```
+
+A complete header requires `abstract`, `author`, `title` and `filename` to
+be set. Compiling a file with such metadata produces the following file
+(assumes `--standalone`, see [Templates]):
+
+``` vimdoc
+*definition-lists.txt*  A short description
+
+                            Title by Author
+
+
+                                 Type |gO| to see the table of contents.
+
+[...]
+
+ vim:tw=72:sw=4:ts=4:ft=help:norl:et:
+```
+
+If `vimdoc-prefix` is set, all non-command tags are prefixed with its
+value; this is used to prevent tag collision: all headers have a tag
+(either inferred or explicit) and multiple help pages can have the same
+header names, therefore collision is to be expected. Let our input be
+the following markdown file:
+
+``` markdown
+## Header
+
+`:[range]Fnl {expr}`{#:Fnl}
+:   Evaluates {expr} or range
+
+`vim.b`{#vim.b}
+:   Buffer-scoped (`:h b:`) variables for the current buffer. Invalid or unset
+    key returns `nil`. Can be indexed with an integer to access variables for a
+    specific buffer.
+
+[Span]{#span}
+:   generic inline container for phrasing content, which does not inherently
+    represent anything.
+```
+
+Convert it to vimdoc:
+
+``` vimdoc
+------------------------------------------------------------------------
+Header                                                            *header*
+
+:[range]Fnl {expr}                                                  *:Fnl*
+    Evaluates {expr} or range
+`vim.b`                                                            *vim.b*
+    Buffer-scoped (|b:|) variables for the current buffer. Invalid or
+    unset key returns `nil`. Can be indexed with an integer to access
+    variables for a specific buffer.
+Span                                                                *span*
+    generic inline container for phrasing content, which does not
+    inherently represent anything.
+```
+
+Convert it to vimdoc with the metadata variable set (e.g. with
+`-M vimdoc-prefix=pandoc`)
+
+``` vimdoc
+------------------------------------------------------------------------
+Header                                                     *pandoc-header*
+
+:[range]Fnl {expr}                                                  *:Fnl*
+    Evaluates {expr} or range
+`vim.b`                                                     *pandoc-vim.b*
+    Buffer-scoped (|b:|) variables for the current buffer. Invalid or
+    unset key returns `nil`. Can be indexed with an integer to access
+    variables for a specific buffer.
+Span                                                         *pandoc-span*
+    generic inline container for phrasing content, which does not
+    inherently represent anything.
+```
+
+`vim.b` and `Span` got their prefixes but not `:Fnl` because ex-commands
+(those starting with `:`) don't get a prefix, since they are considered
+unique across help pages.
+
+In both cases `:help b:` became reference `|b:|` (also works with
+`:h b:`). Links pointing to either <https://vimhelp.org/> or
+<https://neovim.io/doc/user> become references too.
+
+Vim traditionally wraps at 78, but Pandoc defaults to 72. Use
+`--columns 78` to match Vim.
+
 # Syntax highlighting
 
 Pandoc will automatically highlight syntax in [fenced code blocks] that
 are marked with a language name.  The Haskell library [skylighting] is
 used for highlighting. Currently highlighting is supported only for
-HTML, EPUB, Docx, Ms, Man, and LaTeX/PDF output. To see a list
+HTML, EPUB, Docx, Ms, Man, Typst, and LaTeX/PDF output. To see a list
 of language names that pandoc will recognize, type `pandoc
 --list-highlight-languages`.
 
@@ -7448,15 +7892,33 @@ check that the JSON file is encoded with UTF-8 and has no Byte-Order Mark (BOM).
 
 To disable highlighting, use `--syntax-highlighting=none`.
 
+To use a format's idiomatic syntax highlighting instead of
+pandoc's built-in highlighting, use `--syntax-highlighting=idiomatic`.
+Currently, `idiomatic` only affects the following formats:
+
+- In reveal.js, it causes reveal.js's highlighting plugin to be
+  used for source code highlighting.  The style may be customized
+  by setting the `highlightjs-theme` variable.
+
+- In Typst, it causes Typst's built-in highlighting to be used.
+  (This is also the default for Typst.)
+
+- In LaTeX, it causes the [`listings`][] package  to be used. Note that
+  `listings` does not support multi-byte encoding for source code. To handle
+  UTF-8 you would need to use a custom template. This issue is fully
+  documented here: [Encoding issue with the listings package][].
+
+- In other formats, `idiomatic` will have the same result as `default`.
+
 [skylighting]: https://github.com/jgm/skylighting
 
 # Custom Styles
 
-Custom styles can be used in the docx, odt and ICML formats.
+Custom styles can be used in the docx, odt, fodt and ICML formats.
 
 ## Output
 
-By default, pandoc's odt, docx and ICML output applies a predefined set of
+By default, pandoc's odt, fodt, docx and ICML output applies a predefined set of
 styles for blocks such as paragraphs and block quotes, and uses largely
 default formatting (italics, bold) for inlines. This will work for most
 purposes, especially alongside a [reference doc](#option--reference-doc) file.
@@ -7500,6 +7962,14 @@ custom-style `span`.
 For docx or odt output, you don't need to enable any extensions for
 custom styles to work.
 
+For icml output, you can also set an `object-style` in images:
+
+    ![Image with object style](myImage.jpg){object-style="fixedSizeImage"}
+
+In InDesign you'll see that object style given to the image,
+and you'll be able to customize it, or load its definition from
+a template of yours.
+
 [pandoc filters]: https://pandoc.org/filters.html
 
 ## Input
@@ -7514,6 +7984,8 @@ of the input document, using the `custom-style` class. A `custom-style`
 attribute will be added for each style. Divs will be created to
 hold the paragraph styles, and Spans to hold the character styles.
 Table styles will be applied directly to the Table.
+The odt and fodt readers also support the `styles` extension
+(`-f odt+styles`), for paragraph and character styles.
 
 For example, using the `custom-style-reference.docx` file in the test
 directory, we have the following different outputs:
@@ -7623,10 +8095,10 @@ page but do not contain semantic information on the content.
 However, it is possible to generate accessible PDFs, which use
 tagging to add semantic information to the document.
 
-Pandoc defaults to LaTeX to generate PDF. Tagging support in LaTeX
-is in development and not readily available, so PDFs generated in
-this way will always be untagged and not accessible. This means
-that alternative engines must be used to generate accessible PDFs.
+Pandoc defaults to LaTeX to generate PDF. LaTeX's `\DocumentMetadata`
+interface supports PDF standards and tagging when using LuaLaTeX;
+set the `pdfstandard` variable to enable this (see below). For older
+LaTeX installations, alternative engines must be used.
 
 The PDF standards PDF/A and PDF/UA define further restrictions
 intended to optimize PDFs for archiving and accessibility. Tagging
@@ -7637,6 +8109,25 @@ Note, however, that standard compliance depends on many things,
 including the colorspace of embedded images. Pandoc cannot check
 this, and external programs must be used to ensure that generated
 PDFs are in compliance.
+
+## LaTeX
+
+Set the `pdfstandard` variable to produce tagged PDFs conforming
+to PDF/A, PDF/X, or PDF/UA standards. For example:
+
+    pandoc -V pdfstandard=ua-2 --pdf-engine=lualatex doc.md -o doc.pdf
+
+Multiple standards can be combined:
+
+    ---
+    pdfstandard:
+      - ua-2
+      - a-4f
+    ---
+
+The required PDF version is inferred automatically. This feature
+requires LuaLaTeX in TeX Live 2025 with LaTeX kernel 2025-06-01
+or newer.
 
 ## ConTeXt
 
@@ -7649,12 +8140,12 @@ that is optimized for tagging. For example:
     pandoc -t context+tagging doc.md -o doc.pdf
 
 A recent `context` version should be used, as older versions
-contained a bug that lead to invalid PDF metadata.
+contained a bug that led to invalid PDF metadata.
 
 ## WeasyPrint
 
 The HTML-based engine WeasyPrint includes experimental support for
-PDF/A and PDF/UA since version 57. Tagged PDFs can created with
+PDF/A and PDF/UA since version 57. Tagged PDFs can be created with
 
     pandoc --pdf-engine=weasyprint \
            --pdf-engine-opt=--pdf-variant=pdf/ua-1 ...
@@ -7724,46 +8215,96 @@ set at startup. For full documentation, see the [pandoc-lua] man page.
 [lua standalone]: https://www.lua.org/manual/5.4/manual.html#7
 [pandoc-lua]: https://github.com/jgm/pandoc/blob/master/doc/pandoc-lua.md
 
+# Environment variables
+
+`PANDOC_USER_DATA_DIR`
+
+  : specifies the default user data directory (overridable with
+    `--data-dir` on the command line). If it is set to an empty
+    string, no user data directory will be used.
+
+`PANDOC_DATA_DIRS`
+
+  : specifies a list of directories (separated by `:`, or `;` on
+    Windows) that will be searched (in order) for data files not
+    found in the user data directory, before pandoc falls back on its
+    default data files. Non-absolute paths are ignored.
+
 # A note on security
 
 1. Although pandoc itself will not create or modify any files other
-   than those you explicitly ask it create (with the exception
+   than those you explicitly ask it to create (with the exception
    of temporary files used in producing PDFs), a filter or custom
    writer could in principle do anything on your file system. Please
    audit filters and custom writers very carefully before using them.
 
-2. Several input formats (including LaTeX, Org, RST, and Typst)
-   support `include` directives that allow the contents of a file to be
-   included in the output. An untrusted attacker could use these
-   to view the contents of files on the file system. (Using the
-   `--sandbox` option can protect against this threat.)
+2. If you want to use pandoc in a web application that accepts
+   untrusted user input, you should be aware that running pandoc in
+   this context requires special precautions, or you risk exfiltration
+   of the contents of local files, or worse.  In particular:
 
-3. Several output formats (including RTF, FB2, HTML with
-   `--self-contained`, EPUB, Docx, and ODT) will embed encoded
-   or raw images into the output file.  An untrusted attacker
-   could exploit this to view the contents of non-image files on the
-   file system.  (Using the `--sandbox` option can protect
-   against this threat, but will also prevent including images in
-   these formats.)
+   - Several input formats (including LaTeX, Org, RST, and Typst)
+     support `include` directives that allow the contents of a file to be
+     included in the output. An untrusted attacker could use these
+     to view the contents of files on the file system. Using the
+     `--sandbox` option will protect against this threat.
 
-4. In reading HTML files, pandoc will attempt to include the
-   contents of `iframe` elements by fetching content from the
-   local file or URL specified by `src`. If untrusted HTML is
-   processed on a server, this has the potential to reveal anything
-   readable by the process running the server. Using the `-f html+raw_html`
-   will mitigate this threat by causing the whole `iframe`
-   to be parsed as a raw HTML block. Using `--sandbox will also
-   protect against the threat.
+   - Several output formats (including RTF, FB2, HTML with
+     `--self-contained`, EPUB, Docx, and ODT) will embed encoded
+     or raw images into the output file.  An untrusted attacker
+     could exploit this to view the contents of non-image files on the
+     file system.  Using the `--sandbox` option will protect
+     against this threat, but will also prevent including images in
+     these formats.
 
-5. If your application uses pandoc as a Haskell library (rather than
-   shelling out to the executable), it is possible to use it in a mode
-   that fully isolates pandoc from your file system, by running the
-   pandoc operations in the `PandocPure` monad. See the document
-   [Using the pandoc API](https://pandoc.org/using-the-pandoc-api.html)
-   for more details. (This corresponds to the use of the `--sandbox`
-   option on the command line.)
+   - In reading HTML files, pandoc will attempt to include the
+     contents of `iframe` elements by fetching content from the
+     local file or URL specified by `src`. If untrusted HTML is
+     processed on a server, this has the potential to reveal
+     anything readable by the process running the server or to
+     enable server-side request forgery (SSRF) attacks
+     ([CVE-2025-51591]). To mitigate such attacks, use
+     `--sandbox` or `-f html+raw_html` (which causes the whole
+     `iframe` to be parsed as a raw HTML block).
 
-6. Pandoc's parsers can exhibit pathological performance on some
+   - Using pandoc with `--pdf-engine` introduces additional risks,
+     which cannot be mitigated by using `--sandbox`.
+     For example, in `wkhtmltopdf` the `footer-html` and `header-html`
+     metadata fields will be passed directly to `wkhtmltopdf`
+     as `--footer-html` and `--header-html` arguments, and by using
+     a `file:` URI with these, one could exfiltrate local files.
+     In addition, using `--pdf-engine=wkhtmltopdf` with `-f html+raw_html`
+     enables an SSRF vulnerability in wkhtmltopdf ([CVE-2022-35583]).
+     Note that [`wkhtmltopdf`] is
+     [deprecated](https://wkhtmltopdf.org/status.html) and
+     its authors recommend not to use it with any untrusted input.
+     However, there may be similar issues with other pdf-engines.
+     Anyone including a pdf-engine in a pandoc command run on
+     untrusted input should audit the engine carefully and
+     carefully control the use of `--pdf-engine-opt`.
+
+   Here are some alternatives for safe use of pandoc in a web
+   application:
+
+   - Use `pandoc server` to spin up a local web server, and have your
+     application make requests to it.  The server runs in sandboxed mode
+     and will not be able to read files or use filters.
+
+   - Use the WASM version of pandoc.  This allows the use of Lua filters,
+     but everything runs in an isolated WASM sandbox.
+
+   - Use `pandoc --sandbox`. However, be aware that the sandbox function
+     only affects readers and writers, and security issues can arise if
+     you use it together with `--filter` or `--pdf-engine`.
+
+3. The HTML generated by pandoc is not guaranteed to be safe.
+   If `raw_html` is enabled for the Markdown input, users can
+   inject arbitrary HTML.  Even if `raw_html` is disabled,
+   users can include dangerous content in URLs and attributes.
+   To be safe, you should run all HTML generated from untrusted
+   user input through an HTML sanitizer.
+
+4. Pandoc's parsers can exhibit pathological performance on some
    corner cases.  It is wise to put any pandoc operations under
    a timeout, to avoid DOS attacks that exploit these issues.
    If you are using the pandoc executable, you can add the
@@ -7773,12 +8314,16 @@ set at startup. For full documentation, see the [pandoc-lua] man page.
    to pathological performance than the `markdown` parser, so
    it is a better choice when processing untrusted input.
 
-7. The HTML generated by pandoc is not guaranteed to be safe.
-   If `raw_html` is enabled for the Markdown input, users can
-   inject arbitrary HTML.  Even if `raw_html` is disabled,
-   users can include dangerous content in URLs and attributes.
-   To be safe, you should run all HTML generated from untrusted
-   user input through an HTML sanitizer.
+5. If your application uses pandoc as a Haskell library (rather than
+   shelling out to the executable), it is possible to use it in a mode
+   that fully isolates pandoc from your file system, by running the
+   pandoc operations in the `PandocPure` monad. See the document
+   [Using the pandoc API](https://pandoc.org/using-the-pandoc-api.html)
+   for more details. (This corresponds to the use of the `--sandbox`
+   option on the command line.)
+
+  [CVE-2025-51591]: https://nvd.nist.gov/vuln/detail/CVE-2025-51591
+  [CVE-2022-35583]: https://nvd.nist.gov/vuln/detail/CVE-2022-35583
 
 # Authors
 

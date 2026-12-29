@@ -304,6 +304,7 @@ server = convertBytes
                             optDefaultImageExtension opts
                         , readerTrackChanges = optTrackChanges opts
                         , readerStripComments = optStripComments opts
+                        , readerTypstInputs = optTypstInputs opts
                         }
 
     let writeropts = WriterOptions
@@ -318,7 +319,7 @@ server = convertBytes
              , writerListOfFigures = optListOfFigures opts
              , writerListOfTables = optListOfTables opts
              , writerIncremental = optIncremental opts
-             , writerHTMLMathMethod = optHTMLMathMethod opts
+             , writerMathMethod = optMathMethod opts
              , writerNumberSections = optNumberSections opts
              , writerNumberOffset = optNumberOffset opts
              , writerSectionDivs = optSectionDivs opts

@@ -20,6 +20,7 @@ module Text.Pandoc.Writers.LaTeX (
     writeLaTeX
   , writeBeamer
   ) where
+import Text.Pandoc.Class.PandocIO (PandocIO)
 import Control.Monad.State.Strict
     ( MonadState(get, put),
       gets,
@@ -32,14 +33,17 @@ import Control.Monad
       unless )
 import Crypto.Hash (hashWith, MD5(MD5))
 import Data.Containers.ListUtils (nubOrd)
-import Data.Char (isDigit, isAscii)
-import Data.List (intersperse, (\\))
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe, isNothing)
+import Data.Char (isDigit, isAscii, isLetter)
+import Data.List (find, intersperse, partition)
+import qualified Data.Set as Set
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, isNothing)
 import Data.Monoid (Any (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Network.URI (unEscapeString)
-import Text.DocTemplates (FromContext(lookupContext), Val(..), renderTemplate)
+import Text.DocTemplates (Context(..), FromContext(lookupContext), Val(..))
+import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
 import Text.Collate.Lang (renderLang)
 import Text.Pandoc.Class.PandocMonad (PandocMonad, getPOSIXTime, lookupEnv,
                                       report, toLang)
@@ -54,21 +58,23 @@ import Text.Pandoc.Shared
 import Text.Pandoc.URI
 import Text.Pandoc.Slides
 import Text.Pandoc.Walk (query, walk, walkM)
+import Text.Pandoc.Writers.LaTeX.Util (getAccumulatedNotes)
 import Text.Pandoc.Writers.LaTeX.Caption (getCaption)
 import Text.Pandoc.Writers.LaTeX.Table (tableToLaTeX)
 import Text.Pandoc.Writers.LaTeX.Citation (citationsToNatbib,
                                            citationsToBiblatex)
-import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState (..), startingState)
+import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState (..), startingState,
+                                        PdfStandard (..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Util (stringToLaTeX, StringContext(..),
-                                       toLabel, inCmd,
+                                       toLabel, inCmd, withExternalNotes,
                                        wrapDiv, hypertarget, labelFor,
                                        getListingsLanguage, mbBraced)
 import Text.Pandoc.Writers.Shared
+import Text.Pandoc.Writers.Markdown (writePlain)
 import qualified Data.Attoparsec.Text as A
 import qualified Text.Pandoc.UTF8 as UTF8
 import qualified Text.Pandoc.Writers.AnnotatedTable as Ann
-import Data.Char (isLetter)
 import Control.Applicative ((<|>))
 
 -- Work around problems with notes inside emphasis (see #8982)
@@ -100,6 +106,7 @@ raiseBigNotes (x : xs)          = x : raiseBigNotes xs
 raiseBigNotes [] = []
 
 -- | Convert Pandoc to LaTeX.
+{-# SPECIALIZE writeLaTeX :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeLaTeX :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeLaTeX options document = do
   let Any hasBigNotes =
@@ -110,6 +117,7 @@ writeLaTeX options document = do
   evalStateT (pandocToLaTeX options document') $ startingState options
 
 -- | Convert Pandoc to LaTeX Beamer.
+{-# SPECIALIZE writeBeamer :: WriterOptions -> Pandoc -> PandocIO Text #-}
 writeBeamer :: PandocMonad m => WriterOptions -> Pandoc -> m Text
 writeBeamer options document =
   evalStateT (pandocToLaTeX options document) $
@@ -125,14 +133,6 @@ pandocToLaTeX options (Pandoc meta blocks) = do
   let blocks' = if method == Biblatex || method == Natbib
                    then filter (not . isRefsDiv) blocks
                    else blocks
-  -- see if there are internal links
-  let isInternalLink (Link _ _ (s,_))
-        | Just ('#', xs) <- T.uncons s = [xs]
-      isInternalLink _                 = []
-  modify $ \s -> s{ stInternalLinks = query isInternalLink blocks' }
-  let colwidth = if writerWrapText options == WrapAuto
-                    then Just $ writerColumns options
-                    else Nothing
   docLangs <- catMaybes <$>
       mapM (toLang . Just) (nubOrd (query (extract "lang") blocks))
   mblang <- toLang $ case getLang options meta of
@@ -182,22 +182,25 @@ pandocToLaTeX options (Pandoc meta blocks) = do
   main <- blockListToLaTeX blocks'''
   biblioTitle <- inlineListToLaTeX lastHeader
   st <- get
-  titleMeta <- escapeCommas <$> -- see #10501
-                stringToLaTeX TextString (stringify $ docTitle meta)
-  authorsMeta <- mapM (stringToLaTeX TextString . stringify) $ docAuthors meta
+  titleMeta <- maybeBraced <$> inlinesToPlain (docTitle meta)
+  subtitleMeta <- maybeBraced <$>
+                    inlinesToPlain (lookupMetaInlines "subtitle" meta)
+  authorsMeta <- mapM (fmap maybeBraced . inlinesToPlain) (docAuthors meta)
   -- The trailer ID is as hash used to identify the PDF. Taking control of its
   -- value is important when aiming for reproducible PDF generation. Setting
   -- `SOURCE_DATE_EPOCH` is the traditional method used to control
   -- reproducible builds. There are no cryptographic requirements for the ID,
   -- so the 128bits (16 bytes) of MD5 are appropriate.
   reproduciblePDF <- isJust <$> lookupEnv "SOURCE_DATE_EPOCH"
-  trailerID <- do
-    time <- getPOSIXTime
-    let hash = T.pack . show . hashWith MD5 $ mconcat
-               [ UTF8.fromString $ show time
-               , UTF8.fromText $ render Nothing main
-               ]
-    pure $ mconcat [ "<", hash, "> <", hash, ">" ]
+  trailerID <- if reproduciblePDF
+    then do
+      time <- getPOSIXTime
+      let hash = T.pack . show . hashWith MD5 $ mconcat
+                 [ UTF8.fromString $ show time
+                 , UTF8.fromText $ render Nothing main
+                 ]
+      pure $ Just $ mconcat [ "<", hash, "> <", hash, ">" ]
+    else pure Nothing
   -- we need a default here since lang is used in template conditionals
   let hasStringValue x = isJust (getField x metadata :: Maybe (Doc Text))
   let geometryFromMargins = mconcat $ intersperse ("," :: Doc Text) $
@@ -216,7 +219,18 @@ pandocToLaTeX options (Pandoc meta blocks) = do
                            _         -> [])
                     $ lookupMetaInlines "nocite" meta
 
-  let context  =  defField "toc" (writerTableOfContents options) $
+   -- see #7414, avoid escaped underscores
+  let unescapeUnderscore = T.replace "\\_" "_"
+  let bibliography' = map unescapeUnderscore <$>
+                        getField "bibliography" metadata
+
+  -- Process PDF standard metadata for DocumentMetadata
+  pdfStd <- processPdfStandard metadata
+
+  let context  =  (case bibliography' of
+                     Nothing -> id
+                     Just xs -> resetField "bibliography" xs) $
+                  defField "toc" (writerTableOfContents options) $
                   defField "lof" (writerListOfFigures options) $
                   defField "lot" (writerListOfTables options) $
                   defField "toc-depth" (tshow
@@ -226,11 +240,13 @@ pandocToLaTeX options (Pandoc meta blocks) = do
                                                  else 0)) $
                   defField "body" main $
                   defField "title-meta" titleMeta $
+                  defField "subtitle-meta" subtitleMeta $
                   defField "author-meta"
-                        (T.intercalate "; " authorsMeta) $
+                        (T.intercalate ", " authorsMeta) $
                   defField "documentclass" documentClass $
                   defField "verbatim-in-note" (stVerbInNote st) $
                   defField "tables" (stTable st) $
+                  defField "deferred-notes" (stDeferredNoteNum st > 0) $
                   defField "multirow" (stMultiRow st) $
                   defField "cancel" (stCancel st) $
                   defField "strikeout" (stStrikeout st) $
@@ -281,8 +297,13 @@ pandocToLaTeX options (Pandoc meta blocks) = do
                         | not (T.null ds) && T.all isDigit ds
                           -> resetField "papersize" ("a" <> ds)
                       _   -> id) .
-                  (if reproduciblePDF
-                    then defField "pdf-trailer-id" trailerID
+                  maybe id (defField "pdf-trailer-id") trailerID $
+                  (if not (null (pdfStandards pdfStd)) || isJust (pdfVersion pdfStd)
+                    then resetField "pdfstandard" $ MapVal $ Context $ OM.fromList
+                           [ ("standards", ListVal $ map (SimpleVal . literal) (pdfStandards pdfStd))
+                           , ("version", maybe NullVal (SimpleVal . literal) (pdfVersion pdfStd))
+                           , ("tagging", BoolVal (pdfTagging pdfStd))
+                           ]
                     else id) $
                   metadata
   let babelLang = mblang >>= toBabel
@@ -306,14 +327,25 @@ pandocToLaTeX options (Pandoc meta blocks) = do
         $ defField "latex-dir-rtl"
            ((render Nothing <$> getField "dir" context) ==
                Just ("rtl" :: Text)) context
-  return $ render colwidth $
-    case writerTemplate options of
-       Nothing  -> main
-       Just tpl -> renderTemplate tpl context'
+  return $ renderWithTemplate options context' main
 
--- Commas in title-meta need to be put in braces; see #10501
-escapeCommas :: Text -> Text
-escapeCommas = T.replace "," "{,}"
+inlinesToPlain :: PandocMonad m => [Inline] -> LW m Text
+inlinesToPlain ils = essentialTeXEscapes . T.strip <$>
+  writePlain def{ writerWrapText = WrapNone } (Pandoc nullMeta [Plain ils])
+ where
+   essentialTeXEscapes =
+     T.replace "{" "\\{" .
+     T.replace "}" "\\}" .
+     T.replace "\\" "\\\\"
+
+-- Put braces around metadata that contains a comma, because xmp metadata
+-- split into a list on commas:
+maybeBraced :: Text -> Text
+maybeBraced s =
+  if T.any (== ',') s
+     then "{" <> s <> "}"
+     else s
+
 
 toSlides :: PandocMonad m => [Block] -> LW m [Block]
 toSlides bs = do
@@ -536,7 +568,7 @@ blockToLaTeX (CodeBlock (identifier,classes,keyvalAttr) str) = do
                Right h -> do
                   when inNote $ modify (\s -> s{ stVerbInNote = True })
                   modify (\s -> s{ stHighlighting = True })
-                  return (flush $ linkAnchor $$ text (T.unpack h))
+                  return (flush $ linkAnchor $$ literal h)
   case () of
      _ | isEnabled Ext_literate_haskell opts && "haskell" `elem` classes &&
          "literate" `elem` classes           -> lhsCodeBlock
@@ -655,7 +687,7 @@ blockToLaTeX (Table attr blkCapt specs thead tbodies tfoot) =
                (Ann.toTable attr blkCapt specs thead tbodies tfoot)
 blockToLaTeX (Figure (ident, _, kvs) captnode body) = do
   opts <- gets stOptions
-  (capt, captForLof, footnotes) <- getCaption inlineListToLaTeX True captnode
+  (capt, captForLof) <- withExternalNotes $ getCaption inlineListToLaTeX captnode
   lab <- labelFor ident
   let caption = "\\caption" <> captForLof <> braces capt <> lab
       placement = case lookup "latex-placement" kvs of
@@ -677,7 +709,7 @@ blockToLaTeX (Figure (ident, _, kvs) captnode body) = do
       , stSubfigure = stSubfigure st || isSubfigure
       }
 
-  let containsTable = getAny . (query $ \case
+  let containsTable = getAny . query (\case
         Table {}  -> Any True
         _         -> Any False)
   st <- get
@@ -693,7 +725,6 @@ blockToLaTeX (Figure (ident, _, kvs) captnode body) = do
     _ | isSubfigure ->
           innards
     _ ->  cr <> "\\begin{figure}" <> placement $$ innards $$ "\\end{figure}")
-    $$ footnotes
 
 toSubfigure :: PandocMonad m => Int -> Block -> LW m (Doc Text)
 toSubfigure nsubfigs blk = do
@@ -713,7 +744,16 @@ toSubfigure nsubfigs blk = do
 
 blockListToLaTeX :: PandocMonad m => [Block] -> LW m (Doc Text)
 blockListToLaTeX lst =
-  vsep `fmap` mapM (\b -> setEmptyLine True >> blockToLaTeX b) lst
+  vsep `fmap` mapM (\b -> setEmptyLine True >> blockToLaTeX' b) lst
+ where
+   blockToLaTeX' b = do
+     res <- blockToLaTeX b
+     externalNotes <- gets stExternalNotes
+     if externalNotes
+        then pure res
+        else do
+          notes <- getAccumulatedNotes
+          pure $ res $$ notes
 
 listItemToLaTeX :: PandocMonad m => Bool -> [Block] -> LW m (Doc Text)
 listItemToLaTeX isOrdered lst
@@ -740,15 +780,15 @@ listItemToLaTeX isOrdered lst
 defListItemToLaTeX :: PandocMonad m => ([Inline], [[Block]]) -> LW m (Doc Text)
 defListItemToLaTeX (term, defs) = do
     -- needed to turn off 'listings' because it breaks inside \item[...]:
-    modify $ \s -> s{stInItem = True}
-    term' <- inlineListToLaTeX term
-    modify $ \s -> s{stInItem = False}
-    -- put braces around term if it contains an internal link,
-    -- since otherwise we get bad bracket interactions: \item[\hyperref[..]
-    let isInternalLink (Link _ _ (src,_))
+    modify $ \s -> s{ stInItem = True }
+    term' <- withExternalNotes $ inlineListToLaTeX term
+    modify $ \s -> s{ stInItem = False }
+    -- put braces around term if it contains an internal link or an =:
+    let needsBraces (Link _ _ (src,_))
           | Just ('#', _) <- T.uncons src = True
-        isInternalLink _                  = False
-    let term'' = if any isInternalLink term
+        needsBraces (Str t) = T.any (=='=') t
+        needsBraces _ = False
+    let term'' = if any needsBraces term
                     then braces term'
                     else term'
     def'  <- case concat defs of
@@ -778,20 +818,19 @@ sectionHeader classes ident level lst = do
   let unnumbered = "unnumbered" `elem` classes
   let unlisted = "unlisted" `elem` classes
   txt <- inlineListToLaTeX lst
-  plain <- stringToLaTeX TextString $ T.concat $ map stringify lst
+  plain <- inlinesToPlain (walk deNote lst)
   let removeInvalidInline (Note _)             = []
       removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
       removeInvalidInline Image{}            = []
       removeInvalidInline x                    = [x]
   let lstNoNotes = foldr (mappend . (\x -> walkM removeInvalidInline x)) mempty lst
-  txtNoNotes <- inlineListToLaTeX lstNoNotes
   -- footnotes in sections don't work (except for starred variants)
   -- unless you specify an optional argument:
   -- \section[mysec]{mysec\footnote{blah}}
   optional <- if unnumbered || lstNoNotes == lst || null lstNoNotes
                  then return empty
                  else
-                   return $ brackets txtNoNotes
+                   brackets <$> inlineListToLaTeX lstNoNotes
   let contents = if render Nothing txt == plain
                     then braces txt
                     else braces (text "\\texorpdfstring"
@@ -822,7 +861,7 @@ sectionHeader classes ident level lst = do
                           5  -> "subparagraph"
                           _  -> ""
   inQuote <- gets stInQuote
-  let prefix = if inQuote && level' >= 4
+  let prefix = if inQuote
                   then text "\\mbox{}%"
                   -- needed for \paragraph, \subparagraph in quote environment
                   -- see http://tex.stackexchange.com/questions/169830/
@@ -830,45 +869,46 @@ sectionHeader classes ident level lst = do
   lab <- labelFor ident
   let star = if unnumbered then text "*" else empty
   let title = star <> optional <> contents
+  tocEntry <- if unnumbered && not unlisted
+                 then do
+                   txtNoLinksNoNotes <- inlineListToLaTeX
+                                          (removeLinks lstNoNotes)
+                   pure $ "\\addcontentsline{toc}" <>
+                            braces (text sectionType) <>
+                            braces txtNoLinksNoNotes
+                 else pure empty
   return $ if level' > 5
               then txt
               else prefix
                    $$ text ('\\':sectionType) <> title <> lab
-                   $$ if unnumbered && not unlisted
-                         then "\\addcontentsline{toc}" <>
-                                braces (text sectionType) <>
-                                braces txtNoNotes
-                         else empty
+                   $$ tocEntry
 
 -- | Convert list of inline elements to LaTeX.
 inlineListToLaTeX :: PandocMonad m
                   => [Inline]  -- ^ Inlines to convert
                   -> LW m (Doc Text)
 inlineListToLaTeX lst = hcat <$>
-  mapM inlineToLaTeX
-    (addKerns . fixLineInitialSpaces . fixInitialLineBreaks $ lst)
-    -- nonbreaking spaces (~) in LaTeX don't work after line breaks,
-    -- so we insert a strut: this is mostly used in verse.
- where fixLineInitialSpaces [] = []
-       fixLineInitialSpaces (LineBreak : Str s : xs)
-         | Just ('\160', _) <- T.uncons s
-         = LineBreak : RawInline "latex" "\\strut " : Str s
-            : fixLineInitialSpaces xs
-       fixLineInitialSpaces (x:xs) = x : fixLineInitialSpaces xs
-       -- We need \hfill\break for a line break at the start
+  mapM inlineToLaTeX (fixInlines . fixInitialLineBreaks $ lst)
+ where -- We need \hfill\break for a line break at the start
        -- of a paragraph. See #5591.
        fixInitialLineBreaks (LineBreak:xs) =
          RawInline (Format "latex") "\\hfill\\break\n" :
            fixInitialLineBreaks xs
        fixInitialLineBreaks xs = xs
-       addKerns [] = []
-       addKerns (Str s : q@Quoted{} : rest)
+       fixInlines [] = []
+       -- nonbreaking spaces (~) in LaTeX don't work after line breaks,
+       -- so we insert a strut: this is mostly used in verse.
+       fixInlines (LineBreak : Str s : xs)
+         | Just ('\160', _) <- T.uncons s
+         = LineBreak : RawInline "latex" "\\strut " : fixInlines (Str s : xs)
+       -- insert a thin space (kern) between adjacent quote characters:
+       fixInlines (Str s : q@Quoted{} : rest)
          | isQuote (T.takeEnd 1 s) =
-           Str s : RawInline (Format "latex") "\\," : addKerns (q:rest)
-       addKerns (q@Quoted{} : Str s : rest)
+           Str s : RawInline (Format "latex") "\\," : fixInlines (q:rest)
+       fixInlines (q@Quoted{} : Str s : rest)
          | isQuote (T.take 1 s) =
-           q : RawInline (Format "latex") "\\," : addKerns (Str s : rest)
-       addKerns (x:xs) = x : addKerns xs
+           q : RawInline (Format "latex") "\\," : fixInlines (Str s : rest)
+       fixInlines (x:xs) = x : fixInlines xs
        isQuote "\"" = True
        isQuote "'" = True
        isQuote "\x2018" = True
@@ -947,6 +987,7 @@ inlineToLaTeX (Code (_,classes,kvs) str) = do
   inHeading <- gets stInHeading
   inItem <- gets stInItem
   inSoul <- gets stInSoulCommand
+  inCaption <- gets stInCaption
   let listingsCode = do
         let listingsopts = (case getListingsLanguage classes of
                                 Just l  -> (("language", mbBraced l):)
@@ -961,9 +1002,9 @@ inlineToLaTeX (Code (_,classes,kvs) str) = do
                                    listingsopts) <> "]"
         inNote <- gets stInNote
         when inNote $ modify $ \s -> s{ stVerbInNote = True }
-        let chr = case "!\"'()*,-./:;?@" \\ T.unpack str of
-                       (c:_) -> c
-                       []    -> '!'
+        let chr = fromMaybe '!' $
+                    find (\c -> not (T.any (== c) str))
+                      ("!\"'()*,-./:;?@" :: String)
         let isEscapable '\\' = True
             isEscapable '{'  = True
             isEscapable '}'  = True
@@ -994,12 +1035,19 @@ inlineToLaTeX (Code (_,classes,kvs) str) = do
                  unless (T.null msg) $ report $ CouldNotHighlight msg
                  rawCode
                Right h -> modify (\st -> st{ stHighlighting = True }) >>
-                          return (text (T.unpack h))
+                          return (literal h)
   -- for soul commands we need to protect VERB in an mbox or we get an error
   -- (see #1294). with regular texttt we don't get an error, but we get
   -- incorrect results if there is a space (see #5529).
   let inMbox x = "\\mbox" <> braces x
-  (if inSoul then inMbox else id) <$>
+
+  -- for captions we need to protect VERB with \protect (see #6821)
+  let protect x = "\\protect" <> x
+
+  let optionalProtect = case () of _ | inSoul -> inMbox
+                                     | inCaption -> protect
+                                     | otherwise -> id
+  optionalProtect <$>
    case writerHighlightMethod opts of
      _ | inHeading || inItem  -> rawCode  -- see #5574
      IdiomaticHighlighting    -> listingsCode
@@ -1048,7 +1096,7 @@ inlineToLaTeX (Math _ str)
   | isMathEnv str -- see #9711
   = do setEmptyLine False
        when (needsCancel str) $ modify $ \st -> st{ stCancel = True }
-       pure $ literal str
+       pure $ cr <> literal (trim str) <> cr
 inlineToLaTeX (Math InlineMath str) = do
   setEmptyLine False
   inSoul <- gets stInSoulCommand
@@ -1102,23 +1150,25 @@ inlineToLaTeX (Link (id',_,_) txt (src,_)) =
                      then "\\hyperlink" <> braces (literal lab) <> braces contents
                      else "\\hyperref" <> brackets (literal lab) <> braces contents
      _ -> case txt of
+          -- For soul sommands we need to protect \url and \href in an mbox or
+          -- we get an error (see #9366)
           [Str x] | T.all isAscii x  -- see #8802
                   , unEscapeString (T.unpack x) ==
                     unEscapeString (T.unpack src) ->  -- autolink
                do modify $ \s -> s{ stUrl = True }
                   src' <- stringToLaTeX URLString (escapeURI src)
-                  return $ literal $ "\\url{" <> src' <> "}"
+                  protectInMboxIfInSoul $ literal $ "\\url{" <> src' <> "}"
           [Str x] | Just rest <- T.stripPrefix "mailto:" src,
                     unEscapeString (T.unpack x) == unEscapeString (T.unpack rest) -> -- email autolink
                do modify $ \s -> s{ stUrl = True }
                   src' <- stringToLaTeX URLString (escapeURI src)
                   contents <- inlineListToLaTeX txt
-                  return $ "\\href" <> braces (literal src') <>
+                  protectInMboxIfInSoul $ "\\href" <> braces (literal src') <>
                      braces ("\\nolinkurl" <> braces contents)
           _ -> do contents <- inlineListToLaTeX txt
                   src' <- stringToLaTeX URLString (escapeURI src)
-                  return $ literal ("\\href{" <> src' <> "}{") <>
-                           contents <> char '}')
+                  protectInMboxIfInSoul $ literal ("\\href{" <> src' <> "}{") <>
+                    contents <> char '}')
      >>= (if T.null id'
              then return
              else \x -> do
@@ -1141,7 +1191,7 @@ inlineToLaTeX (Image attr@(_,_,kvs) description (source, _)) = do
                      Nothing
                        | null description -> pure Nothing
                        | otherwise -> Just <$> stringToLaTeX TextString
-                                                  (stringify description)
+                                              (stringifyInlines description)
   let showDim dir = let d = text (show dir) <> "="
                     in case dimension dir attr of
                          Just (Pixel a)   ->
@@ -1167,7 +1217,8 @@ inlineToLaTeX (Image attr@(_,_,kvs) description (source, _)) = do
                   _ -> ["keepaspectratio"]) <>
                 maybe [] (\x -> ["page=" <> literal x]) (lookup "page" kvs) <>
                 maybe [] (\x -> ["trim=" <> literal x]) (lookup "trim" kvs) <>
-                maybe [] (\x -> ["alt=" <> braces (literal x)]) mbalt <>
+                maybe [] (\x -> ["alt=" <>
+                              braces (hsep $ map literal $ T.words x)]) mbalt <>
                 maybe [] (const ["clip"]) (lookup "clip" kvs)
       options = if null optList
                    then empty
@@ -1186,24 +1237,34 @@ inlineToLaTeX (Image attr@(_,_,kvs) description (source, _)) = do
         options <> braces (literal source''))
 inlineToLaTeX (Note contents) = do
   setEmptyLine False
-  externalNotes <- gets stExternalNotes
-  modify (\s -> s{stInNote = True, stExternalNotes = True})
-  contents' <- blockListToLaTeX contents
-  modify (\s -> s {stInNote = False, stExternalNotes = externalNotes})
+  modify (\s -> s{stInNote = True })
+  numNotesBefore <- gets (length . stNotes)
+  contents' <- withExternalNotes $ blockListToLaTeX contents
+  modify (\s -> s {stInNote = False })
   let optnl = case reverse contents of
                    (CodeBlock _ _ : _) -> cr
                    _                   -> empty
   let noteContents = nest 2 contents' <> optnl
   beamer <- gets stBeamer
   -- in beamer slides, display footnote from current overlay forward
-  -- and ensure that the note is on the frame, not e.g. the column (#5769)
+  -- and ensure that the note is on the frame, not e.g. the column (#5769, #5954)
+  incremental <- gets stIncremental
   let beamerMark = if beamer
-                      then text "<.->[frame]"
+                      then if incremental
+                           then text "<.->[frame]"
+                           else text "<\\value{beamerpauses}->[frame]"
                       else empty
+  externalNotes <- gets stExternalNotes
   if externalNotes
      then do
-       modify $ \st -> st{ stNotes = noteContents : stNotes st }
-       return "\\footnotemark{}"
+       -- the marks of notes nested in this one are only set when
+       -- this note's text is typeset, so their texts must come after it
+       notes <- gets stNotes
+       let (nested, rest) = splitAt (length notes - numNotesBefore) notes
+       num <- gets ((+ 1) . stDeferredNoteNum)
+       modify $ \st -> st{ stNotes = nested ++ (num, noteContents) : rest
+                         , stDeferredNoteNum = num }
+       return $ "\\pandocfootnotemark" <> braces (text (show num))
        -- note: a \n before } needed when note ends with a Verbatim environment
        else return $ "\\footnote" <> beamerMark <> braces noteContents
 
@@ -1247,6 +1308,15 @@ inSoulCommand pa = do
   result <- pa
   modify $ \st -> st{ stInSoulCommand = oldInSoulCommand }
   pure result
+
+-- Inside soul commands some commands need to be protected in an mbox
+-- or we get an error (e.g. see #1294)
+protectInMboxIfInSoul :: (PandocMonad m, HasChars a) => Doc a -> LW m (Doc a)
+protectInMboxIfInSoul command = do
+  inSoul <- gets stInSoulCommand
+  return $ if inSoul
+    then "\\mbox" <> braces command
+    else command
 
 -- Babel languages with a .ldf that works well with all engines (see #8283).
 -- We follow the guidance from the Babel documentation:
@@ -1343,7 +1413,7 @@ ldfLanguages =
 
 isMathEnv :: Text -> Bool
 isMathEnv t =
-  case T.stripPrefix "\\begin{" t of
+  case T.stripPrefix "\\begin{" (T.dropWhile isSpaceChar t) of
     Nothing -> False
     Just t' -> T.takeWhile (/= '}') t' `elem`
       [ "align", "align*"
@@ -1354,12 +1424,17 @@ isMathEnv t =
       , "darray", "darray*"
       , "gather", "gather*"
       , "multline", "multline*"
-      , "split"
       , "subequations"
       , "equation", "equation*"
       , "eqnarray"
       , "displaymath"
       ]
+ where
+   isSpaceChar '\n' = True
+   isSpaceChar '\r' = True
+   isSpaceChar '\t' = True
+   isSpaceChar ' ' = True
+   isSpaceChar _ = False
 
 -- True if the math needs the cancel package
 needsCancel :: Text -> Bool
@@ -1378,3 +1453,84 @@ needsCancel t =
            else pCancel
       _ -> pCancel
 
+-- PDF standard support for DocumentMetadata
+
+-- | PDF standards supported by LaTeX's DocumentMetadata
+-- See: https://github.com/latex3/latex2e documentmetadata-support.dtx
+latexSupportedStandards :: Set.Set Text
+latexSupportedStandards = Set.fromList
+  [ -- PDF/A standards (note: a-1a is NOT supported by LaTeX, only a-1b)
+    "a-1b", "a-2a", "a-2b", "a-2u", "a-3a", "a-3b", "a-3u"
+  , "a-4", "a-4e", "a-4f"
+    -- PDF/X standards
+  , "x-4", "x-4p", "x-5g", "x-5n", "x-5pg", "x-6", "x-6n", "x-6p"
+    -- PDF/UA standards
+  , "ua-1", "ua-2"
+  ]
+
+-- | Standards that require PDF tagging (document structure)
+-- PDF/A level "a" variants and PDF/UA require tagged structure
+taggingRequiredStandards :: Set.Set Text
+taggingRequiredStandards = Set.fromList
+  ["a-2a", "a-3a", "ua-1", "ua-2"]
+
+-- | Valid PDF versions for DocumentMetadata
+validPdfVersions :: Set.Set Text
+validPdfVersions = Set.fromList
+  ["1.4", "1.5", "1.6", "1.7", "2.0"]
+
+-- | PDF version required by each standard
+-- LaTeX defaults to PDF 2.0 with \DocumentMetadata, but some standards
+-- have maximum version requirements that are incompatible with 2.0
+standardRequiredVersion :: M.Map Text Text
+standardRequiredVersion = M.fromList
+  [ ("a-1b", "1.4")  -- PDF/A-1 requires exactly PDF 1.4
+    -- PDF/A-2 and PDF/A-3 require 1.7; must set explicitly since LaTeX defaults to 2.0
+  , ("a-2a", "1.7"), ("a-2b", "1.7"), ("a-2u", "1.7")
+  , ("a-3a", "1.7"), ("a-3b", "1.7"), ("a-3u", "1.7")
+    -- PDF/A-4, PDF/UA-1, PDF/UA-2 work with PDF 2.0 (the default)
+  ]
+
+-- | Normalize a PDF standard string: lowercase, strip "pdf" prefix
+normalizePdfStandard :: Text -> Text
+normalizePdfStandard t =
+  let lower = T.toLower t
+  in case T.stripPrefix "pdf" lower of
+       Just rest -> T.dropWhile (`elem` ['-', '/']) rest
+       Nothing   -> lower
+
+-- | Normalize a PDF version string
+-- Handles YAML parsing quirk where 2.0 becomes integer 2, then string "2"
+normalizeVersion :: Text -> Text
+normalizeVersion t
+  | t == "2" = "2.0"
+  | otherwise = t
+
+-- | Check if text is a valid PDF version (after normalization)
+isPdfVersion :: Text -> Bool
+isPdfVersion t = Set.member (normalizeVersion t) validPdfVersions
+
+-- | Process pdfstandard metadata, returning PDF standard settings
+processPdfStandard :: PandocMonad m
+                   => Context Text
+                   -> m PdfStandard
+processPdfStandard ctx = do
+  let standards = fromMaybe [] $ getField "pdfstandard" ctx
+      normalized = map normalizePdfStandard standards
+      (versions, pdfStds) = partition isPdfVersion normalized
+      validStandards = filter (`Set.member` latexSupportedStandards) pdfStds
+      invalidStandards = filter (\s -> not (Set.member s latexSupportedStandards)
+                                    && not (isPdfVersion s)) pdfStds
+      needsTagging = any (`Set.member` taggingRequiredStandards) validStandards
+      -- Use explicit version if provided, otherwise infer from standards
+      -- Apply normalizeVersion to handle YAML parsing "2" -> "2.0"
+      explicitVersion = normalizeVersion <$> listToMaybe versions
+      inferredVersion = listToMaybe $ mapMaybe (`M.lookup` standardRequiredVersion) validStandards
+      version = explicitVersion <|> inferredVersion
+  -- Warn about unsupported standards
+  mapM_ (report . UnsupportedPdfStandard) invalidStandards
+  return PdfStandard
+    { pdfStandards = validStandards
+    , pdfVersion = version
+    , pdfTagging = needsTagging
+    }

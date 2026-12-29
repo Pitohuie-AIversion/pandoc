@@ -73,10 +73,18 @@ tests pandocPath =
     ]
   , testGroup "s5"
     [ s5WriterTest' "basic" ["-s"] "s5"
-    , s5WriterTest' "fancy" ["-s","--mathjax","-i"] "s5"
+    , s5WriterTest' "fancy" ["-s","--math-method=mathjax","-i"] "s5"
     , s5WriterTest' "fragment" [] "html4"
     , s5WriterTest' "inserts"  ["-s", "-H", "insert",
       "-B", "insert", "-A", "insert", "-c", "main.css"] "html4"
+    ]
+  , testGroup "asciidoc"
+    [ testGroup "writer" (writerTests' "asciidoc" ++
+                          writerTests' "asciidoc_legacy")
+    , testGroup "reader"
+      [ test' "basic" ["-f", "asciidoc", "-t", "native", "-s"]
+          "asciidoc-reader.adoc" "asciidoc-reader.native"
+      ]
     ]
   , testGroup "textile"
     [ testGroup "writer" $ writerTests' "textile"
@@ -165,7 +173,8 @@ tests pandocPath =
       "haddock-reader.haddock" "haddock-reader.native"
     ]
   , testGroup "txt2tags"
-    [ test' "reader" ["-r", "t2t", "-w", "native", "-s"]
+    [ testGroup "writer" $ writerTests' "t2t"
+    , test' "reader" ["-r", "t2t", "-w", "native", "-s"]
         "txt2tags.t2t" "txt2tags.native" ]
   , testGroup "epub" [
       test' "features" ["-r", "epub", "-w", "native", "-s"]
@@ -183,9 +192,7 @@ tests pandocPath =
         "tikiwiki-reader.tikiwiki" "tikiwiki-reader.native" ]
   , testGroup "other writers" $ map (\f -> testGroup f $ writerTests' f)
     [ "opendocument" , "context" , "texinfo", "icml", "tei"
-    , "man" , "plain" , "asciidoc", "asciidoc_legacy"
-    , "xwiki", "zimwiki"
-    ]
+    , "man" , "plain" , "xwiki", "zimwiki" ]
   , testGroup "writers-lang-and-dir"
     [ test' "latex" ["-f", "native", "-t", "latex", "-s"]
       "writers-lang-and-dir.native" "writers-lang-and-dir.latex"
@@ -257,6 +264,25 @@ tests pandocPath =
       [ test' "pod" ["-f", "pod", "-t", "native"]
         "pod-reader.pod" "pod-reader.native"
       ]
+  , testGroup "vimdoc" [ testGroup "writer" $
+      writerTests' "vimdoc" ++
+        [ test' "vimdoc-specific definition lists"
+            ["-s", "-r", "markdown", "-w", "vimdoc", "--toc", "--columns=78"]
+            "vimdoc/definition-lists.markdown" "vimdoc/definition-lists.vimdoc"
+        , test' "linking to docs"
+            ["-s", "-r", "markdown", "-w", "vimdoc", "--toc", "--columns=78"]
+            "vimdoc/vim-online-doc.markdown" "vimdoc/vim-online-doc.vimdoc"
+        , test' "unnumbered TOC up to level 2 headers"
+            ["-s", "-r", "markdown", "-w", "vimdoc", "--toc", "--columns=78",
+             "--toc-depth=2"]
+            "vimdoc/headers.markdown" "vimdoc/headers.vimdoc"
+        , test' "numbered TOC"
+            ["-s", "-r", "markdown", "-w", "vimdoc", "--toc", "--columns=78",
+             "-N"]
+            "vimdoc/headers.markdown" "vimdoc/headers-numbered.vimdoc"
+        ]
+    ]
+  , testGroup "bbcode" [testGroup "writer" $ writerTests' "bbcode"]
   ]
  where
     test'           = test pandocPath
@@ -319,7 +345,7 @@ extendedWriterTests pandocPath format
 s5WriterTest :: FilePath -> String -> [String] -> String -> TestTree
 s5WriterTest pandocPath modifier opts format
   = test pandocPath (format ++ " writer (" ++ modifier ++ ")")
-    (["-r", "native", "-w", format] ++ opts)
+    (["-r", "native", "-w", format] ++ opts ++ ["--variable", "pandoc-version="])
     "s5.native"  ("s5-" ++ modifier <.> "html")
 
 fb2WriterTest :: FilePath -> String -> [String] -> String -> String -> TestTree
